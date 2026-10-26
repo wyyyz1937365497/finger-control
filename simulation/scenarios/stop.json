@@ -1,0 +1,4 @@
+[
+  {"time_s": 0.0, "target_deg": [12, -8, 10, 8]},
+  {"time_s": 0.45, "stop": true}
+]

@@ -1,0 +1,21 @@
+# PlatformIO build cache and state
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# Editor / tooling
+# Shared VS Code tasks are versioned; machine-specific state is not.
+.idea/
+compile_commands.json
+*.swp
+
+# Python side effects (tools/)
+__pycache__/
+*.pyc
+artifacts/
+.venv/
+.platformio/
+.vscode/settings.json
+.vscode/c_cpp_properties.json
+.pixi/
+simulation/results/

@@ -1,0 +1,1352 @@
+{
+  "schema": "finger-dh-1",
+  "generated_utc": "2026-10-26T14:44:59+00:00",
+  "source": {
+    "geometry_file": "simulation/analysis/step_geometry.json",
+    "geometry_sha256": "08da851885ce8c7f23e88a6f6350e894a20cec7a77a4ed25f42807f1f1fc2dcd",
+    "step_input_sha256": "ff7363341fc8432c2d563d416c16374cfc6cef1b28df7cb51aa55eb3f9e91a89",
+    "extractor_meta": {
+      "tool": "tools/extract_cad.py",
+      "created_utc": "2026-10-26T14:17:24.582194Z",
+      "arg_resolution": "env CAD_INPUT/CAD_OUTPUT",
+      "input_path": "/home/wyyyz/WS/finger-control/机器手2.STEP",
+      "input_sha256": "ff7363341fc8432c2d563d416c16374cfc6cef1b28df7cb51aa55eb3f9e91a89",
+      "input_size_bytes": 716733,
+      "freecad_version": "1.1.4.45040 (Git)",
+      "length_unit": "mm",
+      "unit_note": "FreeCAD internal length unit; volumes mm^3, areas mm^2",
+      "centroid_note": "center_of_mass_* is the geometric solid centroid (uniform density), NOT a material mass property",
+      "world_transform_policy": "shape.copy(); Placement=identity; Placement=getGlobalPlacement()",
+      "warnings": [],
+      "errors": [],
+      "leaf_count": 24,
+      "total_solids": 24,
+      "total_cylinder_faces": 331,
+      "warnings_count": 0
+    },
+    "units": {
+      "length": "mm",
+      "angle": "rad"
+    },
+    "cad_pose": "all quantities at CAD export pose (q = 0), not electrical zero"
+  },
+  "conventions": {
+    "dh": "standard: A_i = Rz(theta_i) Tz(d_i) Tx(a_i) Rx(alpha_i), joint i rotates about z_(i-1)",
+    "q_zero": "CAD export pose; NOT electrical zero",
+    "axis_direction": "u_i = R_motor @ [1,0,0] (motor local +X); line sign arbitrary; positive q about +u_i; motor electrical direction UNKNOWN",
+    "forward_kinematics": "T_world_tcp(q) = CADworld_T_base * A_1(q_1)..A_4(q_4) * T_4tool"
+  },
+  "cadworld_T_base": [
+    [
+      0.0,
+      -0.0,
+      1.0,
+      8.5
+    ],
+    [
+      0.9796073334132915,
+      0.20092155763605982,
+      0.0,
+      29.0
+    ],
+    [
+      -0.20092155763605982,
+      0.9796073334132915,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "motors": [
+    {
+      "order": 0,
+      "name": "Part__Feature",
+      "label": "GM1812-1215",
+      "shaft_point_world": [
+        0.0,
+        29.0,
+        0.0
+      ],
+      "shaft_dir_world": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "shaft_signature": "cylinder faces coaxial with local-X line through (0,29,0), r in {1.5,2}",
+      "n_evidence_faces": 9,
+      "evidence_faces": [
+        {
+          "face_index_0based": 0,
+          "freecad_face_name": "Face1",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            5.5,
+            29.0,
+            0.0
+          ],
+          "axis_global": [
+            -1.0,
+            -0.0,
+            -0.0
+          ],
+          "line_dist_mm": 0.0
+        },
+        {
+          "face_index_0based": 1,
+          "freecad_face_name": "Face2",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -15.0,
+            29.0,
+            0.0
+          ],
+          "axis_global": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "line_dist_mm": 0.0
+        },
+        {
+          "face_index_0based": 2,
+          "freecad_face_name": "Face3",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            -5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -5.5,
+            29.0,
+            0.0
+          ],
+          "axis_global": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "line_dist_mm": 0.0
+        },
+        {
+          "face_index_0based": 7,
+          "freecad_face_name": "Face8",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            15.0,
+            29.0,
+            0.0
+          ],
+          "axis_global": [
+            -1.0,
+            -0.0,
+            -0.0
+          ],
+          "line_dist_mm": 0.0
+        },
+        {
+          "face_index_0based": 26,
+          "freecad_face_name": "Face27",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            -5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -5.5,
+            29.0,
+            0.0
+          ],
+          "axis_global": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "line_dist_mm": 0.0
+        },
+        {
+          "face_index_0based": 27,
+          "freecad_face_name": "Face28",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -15.0,
+            29.0,
+            0.0
+          ],
+          "axis_global": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "line_dist_mm": 0.0
+        },
+        {
+          "face_index_0based": 29,
+          "freecad_face_name": "Face30",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            5.5,
+            29.0,
+            0.0
+          ],
+          "axis_global": [
+            -1.0,
+            -0.0,
+            -0.0
+          ],
+          "line_dist_mm": 0.0
+        },
+        {
+          "face_index_0based": 32,
+          "freecad_face_name": "Face33",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -7.791287847478,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -7.791287847478,
+            29.0,
+            0.0
+          ],
+          "axis_global": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "line_dist_mm": 0.0
+        },
+        {
+          "face_index_0based": 33,
+          "freecad_face_name": "Face34",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -7.791287847478,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -7.791287847478,
+            29.0,
+            0.0
+          ],
+          "axis_global": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "line_dist_mm": 0.0
+        }
+      ]
+    },
+    {
+      "order": 1,
+      "name": "Part__Feature003",
+      "label": "GM1812-1216",
+      "shaft_point_world": [
+        8.5,
+        50.563598783128,
+        -4.422784219732
+      ],
+      "shaft_dir_world": [
+        0.0,
+        -0.2009215576360598,
+        -0.9796073334132914
+      ],
+      "shaft_signature": "cylinder faces coaxial with local-X line through (0,29,0), r in {1.5,2}",
+      "n_evidence_faces": 9,
+      "evidence_faces": [
+        {
+          "face_index_0based": 0,
+          "freecad_face_name": "Face1",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            8.5,
+            49.458530216128,
+            -9.810624553505
+          ],
+          "axis_global": [
+            -0.0,
+            0.200921557636,
+            0.979607333413
+          ],
+          "line_dist_mm": 1.6608936448392342e-12
+        },
+        {
+          "face_index_0based": 1,
+          "freecad_face_name": "Face2",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            8.5,
+            53.577422147675,
+            10.271325781466
+          ],
+          "axis_global": [
+            0.0,
+            -0.200921557636,
+            -0.979607333413
+          ],
+          "line_dist_mm": 6.255440609947982e-12
+        },
+        {
+          "face_index_0based": 2,
+          "freecad_face_name": "Face3",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            -5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            8.5,
+            51.668667350129,
+            0.96505611404
+          ],
+          "axis_global": [
+            0.0,
+            -0.200921557636,
+            -0.979607333413
+          ],
+          "line_dist_mm": 2.836619827917275e-12
+        },
+        {
+          "face_index_0based": 7,
+          "freecad_face_name": "Face8",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            8.5,
+            47.549775418581,
+            -19.11689422093
+          ],
+          "axis_global": [
+            -0.0,
+            0.200921557636,
+            0.979607333413
+          ],
+          "line_dist_mm": 6.255440609947982e-12
+        },
+        {
+          "face_index_0based": 26,
+          "freecad_face_name": "Face27",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            -5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            8.5,
+            51.668667350129,
+            0.96505611404
+          ],
+          "axis_global": [
+            0.0,
+            -0.200921557636,
+            -0.979607333413
+          ],
+          "line_dist_mm": 2.836619827917275e-12
+        },
+        {
+          "face_index_0based": 27,
+          "freecad_face_name": "Face28",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            8.5,
+            53.577422147675,
+            10.271325781466
+          ],
+          "axis_global": [
+            0.0,
+            -0.200921557636,
+            -0.979607333413
+          ],
+          "line_dist_mm": 6.255440609947982e-12
+        },
+        {
+          "face_index_0based": 29,
+          "freecad_face_name": "Face30",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            8.5,
+            49.458530216128,
+            -9.810624553505
+          ],
+          "axis_global": [
+            -0.0,
+            0.200921557636,
+            0.979607333413
+          ],
+          "line_dist_mm": 1.6608936448392342e-12
+        },
+        {
+          "face_index_0based": 32,
+          "freecad_face_name": "Face33",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -7.791287847478,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            8.5,
+            52.129036473438,
+            3.20961849239
+          ],
+          "axis_global": [
+            0.0,
+            -0.200921557636,
+            -0.979607333413
+          ],
+          "line_dist_mm": 4.000355602329364e-12
+        },
+        {
+          "face_index_0based": 33,
+          "freecad_face_name": "Face34",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -7.791287847478,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            8.5,
+            52.129036473438,
+            3.20961849239
+          ],
+          "axis_global": [
+            0.0,
+            -0.200921557636,
+            -0.979607333413
+          ],
+          "line_dist_mm": 4.000355602329364e-12
+        }
+      ]
+    },
+    {
+      "order": 2,
+      "name": "Part__Feature012",
+      "label": "GM1812-1217",
+      "shaft_point_world": [
+        3.688149447242001,
+        89.686013324243,
+        -16.530223663645
+      ],
+      "shaft_dir_world": [
+        0.9881071496060431,
+        0.1506311872140066,
+        -0.03089508595100135
+      ],
+      "shaft_signature": "cylinder faces coaxial with local-X line through (0,29,0), r in {1.5,2}",
+      "n_evidence_faces": 9,
+      "evidence_faces": [
+        {
+          "face_index_0based": 0,
+          "freecad_face_name": "Face1",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            9.122738770072,
+            90.514484853924,
+            -16.700146636361
+          ],
+          "axis_global": [
+            -0.988107149606,
+            -0.150631187214,
+            0.030895085951
+          ],
+          "line_dist_mm": 1.5075631320493144e-11
+        },
+        {
+          "face_index_0based": 1,
+          "freecad_face_name": "Face2",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -11.133457796852,
+            87.426545516036,
+            -16.066797374373
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 7.755487286555903e-12
+        },
+        {
+          "face_index_0based": 2,
+          "freecad_face_name": "Face3",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            -5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -1.746439875594,
+            88.85754179457,
+            -16.360300690904
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 1.1310073636014704e-11
+        },
+        {
+          "face_index_0based": 7,
+          "freecad_face_name": "Face8",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            18.50975669133,
+            91.945481132457,
+            -16.993649952892
+          ],
+          "axis_global": [
+            -0.988107149606,
+            -0.150631187214,
+            0.030895085951
+          ],
+          "line_dist_mm": 1.8446231956893448e-11
+        },
+        {
+          "face_index_0based": 26,
+          "freecad_face_name": "Face27",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            -5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -1.746439875594,
+            88.85754179457,
+            -16.360300690904
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 1.1310073636014704e-11
+        },
+        {
+          "face_index_0based": 27,
+          "freecad_face_name": "Face28",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -11.133457796852,
+            87.426545516036,
+            -16.066797374373
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 7.755487286555903e-12
+        },
+        {
+          "face_index_0based": 29,
+          "freecad_face_name": "Face30",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            9.122738770072,
+            90.514484853924,
+            -16.700146636361
+          ],
+          "axis_global": [
+            -0.988107149606,
+            -0.150631187214,
+            0.030895085951
+          ],
+          "line_dist_mm": 1.5075631320493144e-11
+        },
+        {
+          "face_index_0based": 32,
+          "freecad_face_name": "Face33",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -7.791287847478,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -4.010477779493,
+            88.512402385855,
+            -16.289511155918
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 1.0895668489130827e-11
+        },
+        {
+          "face_index_0based": 33,
+          "freecad_face_name": "Face34",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -7.791287847478,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -4.010477779493,
+            88.512402385855,
+            -16.289511155918
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 1.0895668489130827e-11
+        }
+      ]
+    },
+    {
+      "order": 3,
+      "name": "Part__Feature018",
+      "label": "GM1812-1218",
+      "shaft_point_world": [
+        -2.2090246292959996,
+        128.03677973099101,
+        -18.155672874576
+      ],
+      "shaft_dir_world": [
+        0.9881071496060431,
+        0.1506311872140066,
+        -0.03089508595100135
+      ],
+      "shaft_signature": "cylinder faces coaxial with local-X line through (0,29,0), r in {1.5,2}",
+      "n_evidence_faces": 9,
+      "evidence_faces": [
+        {
+          "face_index_0based": 0,
+          "freecad_face_name": "Face1",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            3.225564693538,
+            128.865251260669,
+            -18.325595847291
+          ],
+          "axis_global": [
+            -0.988107149606,
+            -0.150631187214,
+            0.030895085951
+          ],
+          "line_dist_mm": 1.554611623569901e-11
+        },
+        {
+          "face_index_0based": 1,
+          "freecad_face_name": "Face2",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -17.030631873387,
+            125.777311922782,
+            -17.692246585303
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 8.048460850575058e-12
+        },
+        {
+          "face_index_0based": 2,
+          "freecad_face_name": "Face3",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            -5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -7.643613952129,
+            127.208308201315,
+            -17.985749901834
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 1.153771121909635e-11
+        },
+        {
+          "face_index_0based": 7,
+          "freecad_face_name": "Face8",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            12.612582614795,
+            130.296247539202,
+            -18.619099163822
+          ],
+          "axis_global": [
+            -0.988107149606,
+            -0.150631187214,
+            0.030895085951
+          ],
+          "line_dist_mm": 1.904241062305385e-11
+        },
+        {
+          "face_index_0based": 26,
+          "freecad_face_name": "Face27",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            -5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -7.643613952129,
+            127.208308201315,
+            -17.985749901834
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 1.153771121909635e-11
+        },
+        {
+          "face_index_0based": 27,
+          "freecad_face_name": "Face28",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -15.0,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -17.030631873387,
+            125.777311922782,
+            -17.692246585303
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 8.048460850575058e-12
+        },
+        {
+          "face_index_0based": 29,
+          "freecad_face_name": "Face30",
+          "radius_mm": 2.0,
+          "point_on_axis_local": [
+            5.5,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            3.225564693538,
+            128.865251260669,
+            -18.325595847291
+          ],
+          "axis_global": [
+            -0.988107149606,
+            -0.150631187214,
+            0.030895085951
+          ],
+          "line_dist_mm": 1.554611623569901e-11
+        },
+        {
+          "face_index_0based": 32,
+          "freecad_face_name": "Face33",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -7.791287847478,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -9.907651856027,
+            126.8631687926,
+            -17.914960366848
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 1.1205983938815228e-11
+        },
+        {
+          "face_index_0based": 33,
+          "freecad_face_name": "Face34",
+          "radius_mm": 1.5,
+          "point_on_axis_local": [
+            -7.791287847478,
+            29.0,
+            0.0
+          ],
+          "point_on_axis_global": [
+            -9.907651856027,
+            126.8631687926,
+            -17.914960366848
+          ],
+          "axis_global": [
+            0.988107149606,
+            0.150631187214,
+            -0.030895085951
+          ],
+          "line_dist_mm": 1.1205983938815228e-11
+        }
+      ]
+    }
+  ],
+  "ordering_check": {
+    "confirmed_sequence": [
+      "Part__Feature",
+      "Part__Feature003",
+      "Part__Feature012",
+      "Part__Feature018"
+    ],
+    "geometric_chain_order": [
+      "Part__Feature",
+      "Part__Feature003",
+      "Part__Feature012",
+      "Part__Feature018"
+    ],
+    "match": true
+  },
+  "adjacent_axis_angle_deg": [
+    90.0,
+    89.9999999999755,
+    0.0
+  ],
+  "joint_roles": {
+    "J1": {
+      "part": "Part__Feature",
+      "role": "屈伸 flexion (proximal)",
+      "source": "user-confirmed; consistent with CAD axes",
+      "user_confirmed": true
+    },
+    "J2": {
+      "part": "Part__Feature003",
+      "role": "横摆 abduction",
+      "source": "user-confirmed; perpendicular to both neighboring flexion axes",
+      "user_confirmed": true
+    },
+    "J3": {
+      "part": "Part__Feature012",
+      "role": "屈伸 flexion",
+      "source": "user-confirmed; consistent with CAD axes",
+      "user_confirmed": true
+    },
+    "J4": {
+      "part": "Part__Feature018",
+      "role": "屈伸 flexion (distal)",
+      "source": "user-confirmed; parallel to axis 3",
+      "user_confirmed": true
+    }
+  },
+  "dh": {
+    "note": "theta_offset/d/a/alpha extracted from consecutive frames, matrix rebuilt and compared (see reconstruction_err). Row-4 a/d are TCP offsets from joint-4 axis, NOT physical link lengths; a4 ~= 0 would NOT mean zero last-segment length.",
+    "rows": [
+      {
+        "joint": 1,
+        "source_frames": "(F0, F1)",
+        "theta_offset_rad": -3.0404042950048723e-18,
+        "d_mm": 0.0,
+        "a_mm": 22.012492197250857,
+        "alpha_rad": 1.5707963267948966,
+        "theta_offset_deg": -1.7420233411722767e-16,
+        "alpha_deg": 90.0,
+        "reconstruction_err": 8.212515438798425e-16,
+        "construction": "x0 = x1 = common perpendicular of axes 1/2; F0 origin on axis 1; theta1 = 0, d1 = 0"
+      },
+      {
+        "joint": 2,
+        "source_frames": "(F1, F2)",
+        "theta_offset_rad": -0.15437939472018153,
+        "d_mm": 4.000000000038336,
+        "a_mm": 41.01243326736354,
+        "alpha_rad": -1.570796326794469,
+        "theta_offset_deg": -8.845287761250626,
+        "alpha_deg": -89.9999999999755,
+        "reconstruction_err": 7.105427357601002e-15,
+        "construction": "x2 = common perpendicular of axes 2/3; d2 = signed axial offset from F1 origin to that perpendicular's foot on axis 2"
+      },
+      {
+        "joint": 3,
+        "source_frames": "(F2, F3)",
+        "theta_offset_rad": 0.15806974291145526,
+        "d_mm": -3.552713678800501e-15,
+        "a_mm": 38.83555112537041,
+        "alpha_rad": 7.61191672391911e-19,
+        "theta_offset_deg": 9.056729137544348,
+        "alpha_deg": 4.3613070228561326e-17,
+        "reconstruction_err": 7.105427357601002e-15,
+        "construction": "axes 3/4 parallel: F3 origin = projection of F2 origin onto axis 4; d3 = 0, alpha3 = 0"
+      },
+      {
+        "joint": 4,
+        "source_frames": "(F3, F4)",
+        "theta_offset_rad": -1.0818450449883585,
+        "d_mm": 1.512492197283855,
+        "a_mm": 47.07891696498858,
+        "alpha_rad": -2.7271981783170933e-18,
+        "theta_offset_deg": -61.98515516497362,
+        "alpha_deg": -1.5625694551333593e-16,
+        "reconstruction_err": 1.4210854715202004e-14,
+        "construction": "F4 origin = TCP (end-face center); alpha4 = 0, d4 = axial TCP offset, a4 = radial TCP offset from axis 4"
+      }
+    ]
+  },
+  "axes_world": [
+    {
+      "joint": 1,
+      "point": [
+        0.0,
+        29.0,
+        0.0
+      ],
+      "direction": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "joint": 2,
+      "point": [
+        8.5,
+        50.563598783128,
+        -4.422784219732
+      ],
+      "direction": [
+        0.0,
+        -0.2009215576360598,
+        -0.9796073334132914
+      ]
+    },
+    {
+      "joint": 3,
+      "point": [
+        3.688149447242001,
+        89.686013324243,
+        -16.530223663645
+      ],
+      "direction": [
+        0.9881071496060431,
+        0.1506311872140066,
+        -0.03089508595100135
+      ]
+    },
+    {
+      "joint": 4,
+      "point": [
+        -2.2090246292959996,
+        128.03677973099101,
+        -18.155672874576
+      ],
+      "direction": [
+        0.9881071496060431,
+        0.1506311872140066,
+        -0.03089508595100135
+      ]
+    }
+  ],
+  "frames": {
+    "F0": {
+      "matrix_4x4": [
+        [
+          0.0,
+          -0.0,
+          1.0,
+          8.5
+        ],
+        [
+          0.9796073334132915,
+          0.20092155763605982,
+          0.0,
+          29.0
+        ],
+        [
+          -0.20092155763605982,
+          0.9796073334132915,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "note": "base: origin = common-perpendicular foot on axis 1 (axes 1/2), z0 = axis 1, x0 = x1"
+    },
+    "F1": {
+      "matrix_4x4": [
+        [
+          0.0,
+          1.0000000000000002,
+          0.0,
+          8.5
+        ],
+        [
+          0.9796073334132915,
+          0.0,
+          -0.2009215576360598,
+          50.56359878312979
+        ],
+        [
+          -0.20092155763605982,
+          0.0,
+          -0.9796073334132914,
+          -4.422784219723254
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "note": "origin = common-perpendicular foot on axis 2, x1 = x0, z1 = axis 2"
+    },
+    "F2": {
+      "matrix_4x4": [
+        [
+          -0.1537669044281664,
+          4.226480276869893e-13,
+          0.9881071496060431,
+          2.19364509341076
+        ],
+        [
+          0.967957009952184,
+          0.20092155763612424,
+          0.1506311872140066,
+          89.45818482891853
+        ],
+        [
+          -0.19853202761017336,
+          0.9796073334132782,
+          -0.03089508595100135,
+          -16.48349508721058
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "note": "origin = common-perpendicular foot on axis 3 (axes 2/3), x2 = that perpendicular"
+    },
+    "F3": {
+      "matrix_4x4": [
+        [
+          -0.15184988768404825,
+          0.02420480340268848,
+          0.9881071496060431,
+          -3.7035289831248503
+        ],
+        [
+          0.9875169862516681,
+          0.04604831487602644,
+          0.1506311872140066,
+          127.8089512356669
+        ],
+        [
+          -0.041854670883483436,
+          0.9986459233328475,
+          -0.03089508595100135,
+          -18.108944298141655
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "note": "axes 3/4 parallel: origin = projection of F2 origin onto axis 4, x3 = (F3.origin-F2.origin)/|.|, d3 = 0"
+    },
+    "F4": {
+      "matrix_4x4": [
+        [
+          -0.09269256748144196,
+          -0.12268801421132869,
+          0.9881071496060431,
+          -6.5728903169957285
+        ],
+        [
+          0.4231843893009224,
+          0.8934345068836911,
+          0.1506311872140066,
+          147.9598424557732
+        ],
+        [
+          -0.901289665194106,
+          0.43211391215555256,
+          -0.03089508595100135,
+          -60.58741418365264
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "note": "origin = TCP at CAD zero pose (distal end-face center), z4 = axis 4, x4 = radial direction"
+    }
+  },
+  "toolframe": {
+    "T_4tool": [
+      [
+        6.049876535819013e-18,
+        0.9985890761296538,
+        -0.05310232607597054,
+        0.0
+      ],
+      [
+        -9.345821090171227e-18,
+        0.0531023260763439,
+        0.998589076129151,
+        0.0
+      ],
+      [
+        0.9999999999999565,
+        6.961016057310858e-13,
+        1.947412135500993e-13,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "translation": "zero by construction (F4 origin == TCP); T_4tool is a fixed rotation",
+    "tcp_world_at_q0": [
+      -6.5728903169957285,
+      147.9598424557732,
+      -60.58741418365264
+    ],
+    "world_pose_at_q0": [
+      [
+        0.988107149606,
+        -0.099076804261,
+        -0.11759271982,
+        -6.5728903169957285
+      ],
+      [
+        0.150631187214,
+        0.470030758857,
+        0.86970186338,
+        147.9598424557732
+      ],
+      [
+        -0.030895085951,
+        -0.877071760226,
+        0.479364810012,
+        -60.58741418365264
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "tcp_definition": {
+      "source": "terminal part plane face (extractor, verified vs FreeCAD reference)",
+      "face_index_0based": 40,
+      "freecad_face_name": "Face41",
+      "surface": "plane (distal end face); TCP = its geometric center, NOT IMU/fingertip point",
+      "area_mm2": 234.0,
+      "center_local_mm": [
+        18.5,
+        47.01249219725,
+        -2.5
+      ],
+      "normal_local": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "center_global_mm": [
+        -6.572890317008,
+        147.959842455752,
+        -60.587414183651
+      ],
+      "reference": {
+        "face_index_0based": 40,
+        "area_mm2": 234.0,
+        "center_local_mm": [
+          18.5,
+          47.01249219725,
+          -2.5
+        ],
+        "normal_local": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      }
+    },
+    "note": "TCP is the geometric center of the terminal part's distal end face (geometric reference); it is NOT a physical fingertip contact or IMU mounting point"
+  },
+  "verification": {
+    "joint_sign_dh_vs_raw": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "axis_checks": [
+      {
+        "joint": 1,
+        "angle_err_rad": 0.0,
+        "line_dist_mm": 0.0
+      },
+      {
+        "joint": 2,
+        "angle_err_rad": 0.0,
+        "line_dist_mm": 3.185180014040456e-15
+      },
+      {
+        "joint": 3,
+        "angle_err_rad": 0.0,
+        "line_dist_mm": 2.418625258907477e-15
+      },
+      {
+        "joint": 4,
+        "angle_err_rad": 0.0,
+        "line_dist_mm": 6.751968577417004e-15
+      }
+    ],
+    "samples": 200,
+    "seed": 20261026,
+    "q_range_rad": [
+      -3.141592653589793,
+      3.141592653589793
+    ],
+    "fk_screw_vs_dh": {
+      "max_pos_err_mm": 1.0073681891326079e-13,
+      "mean_pos_err_mm": 3.718531975736039e-14,
+      "max_rot_err_rad": 5.3758844025155e-16,
+      "max_matrix_abs": 9.947598300641403e-14
+    },
+    "jacobian": {
+      "method": "analytic screw cross-product vs central finite difference",
+      "h": 1e-06,
+      "max_err_mm_per_rad": 4.306048850821753e-08,
+      "mean_err_mm_per_rad": 2.1349025679205657e-08
+    }
+  },
+  "limitations": [
+    "joint limits: unknown (not present in CAD); not fabricated",
+    "electrical mapping from geometric J1..J4 to serial channels M1..M4 is unknown; no driver/channel association is inferred from the CAD order",
+    "rotation direction / torque sign vs +u_i: unknown (electrical)",
+    "electrical zero and any home offset: unknown; q = 0 is the CAD export pose",
+    "mass, inertia, friction: not derivable from this geometry JSON; not fabricated",
+    "TCP is a geometric end-face reference, not a measured fingertip/IMU point"
+  ]
+}

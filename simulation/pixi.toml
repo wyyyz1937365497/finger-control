@@ -1,0 +1,33 @@
+[workspace]
+name = "finger-kinematics"
+version = "0.1.0"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = "3.11.*"
+numpy = ">=2,<3"
+scipy = ">=1.14,<2"
+pinocchio = ">=3,<5"
+trimesh = ">=4.6,<5"
+python-lsp-server = ">=1.13,<2"
+
+[pypi-dependencies]
+mujoco = "==3.17.0"
+opencv-contrib-python-headless = ">=4.10,<5"
+
+[activation.env]
+PYGLFW_LIBRARY_VARIANT = "x11"
+
+[tasks]
+extract-step = { cmd = "env CAD_INPUT=../机器手2.STEP CAD_OUTPUT=analysis/step_geometry.json QT_QPA_PLATFORM=offscreen freecadcmd ../tools/extract_cad.py" }
+derive-dh = { cmd = "python ../tools/derive_hand_dh.py --geometry analysis/step_geometry.json --output analysis/hand_dh.json", depends-on = ["extract-step"] }
+verify-igs = { cmd = "env CAD_STEP_GEOMETRY=analysis/step_geometry.json CAD_IGES=../机器手2.IGS CAD_OUTPUT=analysis/iges_validation.json QT_QPA_PLATFORM=offscreen freecadcmd ../tools/verify_iges_axes.py", depends-on = ["extract-step"] }
+analyze = { depends-on = ["derive-dh", "verify-igs"] }
+build-model = "python -m finger_sim.model"
+demo = "python -m finger_sim.run --headless --output results/demo"
+demo-reversal = "python -m finger_sim.run --headless --seconds 30 --no-occlusion --schedule scenarios/reversal.json --output results/demo-reversal"
+demo-stop = "python -m finger_sim.run --headless --seconds 2 --no-occlusion --schedule scenarios/stop.json --output results/demo-stop"
+calibrate = "python -m finger_sim.run --headless --calibrate --reference-pose-deg 0 0 0 0 --perturb-mounts --output results/calibrate"
+view = "python -m finger_sim.run --viewer"
+test-scene = "python -m unittest discover -s tests -v"

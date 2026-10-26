@@ -1,0 +1,676 @@
+{
+  "units": "mm",
+  "step_sha256": "ff7363341fc8432c2d563d416c16374cfc6cef1b28df7cb51aa55eb3f9e91a89",
+  "iges_sha256": "0f690eadea6fe6149e540ee6c02a008b58876551eb3055df52406addf364f4bd",
+  "iges_face_count": 744,
+  "iges_solid_count": 0,
+  "step_area_mm2": 42201.17228572534,
+  "iges_area_mm2": 42201.2032203925,
+  "relative_area_difference": 7.330286217429869e-07,
+  "joint_axes": [
+    {
+      "object_name": "Part__Feature",
+      "label": "GM1812-1215",
+      "point_world_mm": [
+        0.0,
+        29.0,
+        0.0
+      ],
+      "direction_world": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "iges_evidence": [
+        {
+          "face_index_0based": 0,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 0.0,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 1,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 0.0,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 2,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 0.0,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 7,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 0.0,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 26,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 0.0,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 27,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 0.0,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 29,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 0.0,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 32,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 0.0,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 33,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 0.0,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 35,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.998845947236987e-13,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 36,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.998845947236987e-13,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 42,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.998845947236987e-13,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 47,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.998845947236987e-13,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 51,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.998845947236987e-13,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 53,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.998845947236987e-13,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 54,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.998845947236987e-13,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 60,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.998845947236987e-13,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 65,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.998845947236987e-13,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 69,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.998845947236987e-13,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 145,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 9.947598300641403e-14,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 150,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 9.947598300641403e-14,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 160,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 9.947598300641403e-14,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 164,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 9.947598300641403e-14,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 172,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 9.947598300641403e-14,
+          "direction_cross_norm": 0.0
+        },
+        {
+          "face_index_0based": 174,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 9.947598300641403e-14,
+          "direction_cross_norm": 0.0
+        }
+      ]
+    },
+    {
+      "object_name": "Part__Feature003",
+      "label": "GM1812-1216",
+      "point_world_mm": [
+        8.5,
+        50.563598783128,
+        -4.422784219732004
+      ],
+      "direction_world": [
+        -1.1102230246251565e-16,
+        -0.20092155763605973,
+        -0.9796073334132913
+      ],
+      "iges_evidence": [
+        {
+          "face_index_0based": 71,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.8918201325065885e-12,
+          "direction_cross_norm": 4.0961679998116235e-13
+        },
+        {
+          "face_index_0based": 72,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.5059071374435e-12,
+          "direction_cross_norm": 4.0961679998116235e-13
+        },
+        {
+          "face_index_0based": 73,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 2.6156855172907356e-12,
+          "direction_cross_norm": 4.0961679998116235e-13
+        },
+        {
+          "face_index_0based": 78,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 5.7833740196456366e-12,
+          "direction_cross_norm": 4.0961679998116235e-13
+        },
+        {
+          "face_index_0based": 97,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 2.6156855172907356e-12,
+          "direction_cross_norm": 4.0961679998116235e-13
+        },
+        {
+          "face_index_0based": 98,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.5059071374435e-12,
+          "direction_cross_norm": 4.0961679998116235e-13
+        },
+        {
+          "face_index_0based": 100,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.8918201325065885e-12,
+          "direction_cross_norm": 4.0961679998116235e-13
+        },
+        {
+          "face_index_0based": 103,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.5567105868757574e-12,
+          "direction_cross_norm": 4.0961679998116235e-13
+        },
+        {
+          "face_index_0based": 104,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.5567105868757574e-12,
+          "direction_cross_norm": 4.0961679998116235e-13
+        },
+        {
+          "face_index_0based": 195,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.377121053688504e-12,
+          "direction_cross_norm": 4.1028461450874544e-13
+        },
+        {
+          "face_index_0based": 196,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.377121053688504e-12,
+          "direction_cross_norm": 4.1028461450874544e-13
+        },
+        {
+          "face_index_0based": 202,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 2.4800425557006314e-12,
+          "direction_cross_norm": 4.1028461450874544e-13
+        },
+        {
+          "face_index_0based": 207,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.377121053688504e-12,
+          "direction_cross_norm": 4.1028461450874544e-13
+        },
+        {
+          "face_index_0based": 211,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.377121053688504e-12,
+          "direction_cross_norm": 4.1028461450874544e-13
+        },
+        {
+          "face_index_0based": 213,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.53863640920928e-11,
+          "direction_cross_norm": 4.09589176300539e-13
+        },
+        {
+          "face_index_0based": 214,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.53863640920928e-11,
+          "direction_cross_norm": 4.09589176300539e-13
+        },
+        {
+          "face_index_0based": 220,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.4264832992001724e-11,
+          "direction_cross_norm": 4.09589176300539e-13
+        },
+        {
+          "face_index_0based": 225,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.53863640920928e-11,
+          "direction_cross_norm": 4.09589176300539e-13
+        },
+        {
+          "face_index_0based": 229,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.53863640920928e-11,
+          "direction_cross_norm": 4.09589176300539e-13
+        },
+        {
+          "face_index_0based": 233,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.0379907240934e-12,
+          "direction_cross_norm": 4.093118088702912e-13
+        },
+        {
+          "face_index_0based": 238,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.470170602200008e-12,
+          "direction_cross_norm": 4.093118088702912e-13
+        },
+        {
+          "face_index_0based": 250,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.470170602200008e-12,
+          "direction_cross_norm": 4.093118088702912e-13
+        },
+        {
+          "face_index_0based": 254,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 6.470170602200008e-12,
+          "direction_cross_norm": 4.093118088702912e-13
+        },
+        {
+          "face_index_0based": 262,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.0379907240934e-12,
+          "direction_cross_norm": 4.093118088702912e-13
+        },
+        {
+          "face_index_0based": 264,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.0379907240934e-12,
+          "direction_cross_norm": 4.093118088702912e-13
+        }
+      ]
+    },
+    {
+      "object_name": "Part__Feature012",
+      "label": "GM1812-1217",
+      "point_world_mm": [
+        3.6881494472371728,
+        89.6860133242434,
+        -16.530223663645085
+      ],
+      "direction_world": [
+        0.9881071496060431,
+        0.15063118721400665,
+        -0.030895085951001357
+      ],
+      "iges_evidence": [
+        {
+          "face_index_0based": 362,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.511727314741383e-11,
+          "direction_cross_norm": 3.6881747580375414e-13
+        },
+        {
+          "face_index_0based": 363,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.750203380494353e-12,
+          "direction_cross_norm": 3.6881747580375414e-13
+        },
+        {
+          "face_index_0based": 364,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.113349480114981e-11,
+          "direction_cross_norm": 3.6881747580375414e-13
+        },
+        {
+          "face_index_0based": 369,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.858776926669093e-11,
+          "direction_cross_norm": 3.6881747580375414e-13
+        },
+        {
+          "face_index_0based": 388,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.113349480114981e-11,
+          "direction_cross_norm": 3.6881747580375414e-13
+        },
+        {
+          "face_index_0based": 389,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.750203380494353e-12,
+          "direction_cross_norm": 3.6881747580375414e-13
+        },
+        {
+          "face_index_0based": 391,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.511727314741383e-11,
+          "direction_cross_norm": 3.6881747580375414e-13
+        },
+        {
+          "face_index_0based": 394,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.0309905329073206e-11,
+          "direction_cross_norm": 3.6881747580375414e-13
+        },
+        {
+          "face_index_0based": 395,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.0309905329073206e-11,
+          "direction_cross_norm": 3.6881747580375414e-13
+        },
+        {
+          "face_index_0based": 415,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 2.0213192569224653e-11,
+          "direction_cross_norm": 3.691254449339914e-13
+        },
+        {
+          "face_index_0based": 416,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 2.0213192569224653e-11,
+          "direction_cross_norm": 3.691254449339914e-13
+        },
+        {
+          "face_index_0based": 422,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.6742256025538528e-11,
+          "direction_cross_norm": 3.691254449339914e-13
+        },
+        {
+          "face_index_0based": 427,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 2.0213192569224653e-11,
+          "direction_cross_norm": 3.691254449339914e-13
+        },
+        {
+          "face_index_0based": 431,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 2.0213192569224653e-11,
+          "direction_cross_norm": 3.691254449339914e-13
+        },
+        {
+          "face_index_0based": 433,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.973121015616116e-12,
+          "direction_cross_norm": 3.6780724898137736e-13
+        },
+        {
+          "face_index_0based": 434,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.973121015616116e-12,
+          "direction_cross_norm": 3.6780724898137736e-13
+        },
+        {
+          "face_index_0based": 440,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.1345562308135466e-11,
+          "direction_cross_norm": 3.6780724898137736e-13
+        },
+        {
+          "face_index_0based": 445,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.973121015616116e-12,
+          "direction_cross_norm": 3.6780724898137736e-13
+        },
+        {
+          "face_index_0based": 449,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.973121015616116e-12,
+          "direction_cross_norm": 3.6780724898137736e-13
+        },
+        {
+          "face_index_0based": 453,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.9495267170082207e-11,
+          "direction_cross_norm": 3.689968328872681e-13
+        },
+        {
+          "face_index_0based": 458,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.57632996652813e-12,
+          "direction_cross_norm": 3.689968328872681e-13
+        },
+        {
+          "face_index_0based": 470,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.57632996652813e-12,
+          "direction_cross_norm": 3.689968328872681e-13
+        },
+        {
+          "face_index_0based": 474,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.57632996652813e-12,
+          "direction_cross_norm": 3.689968328872681e-13
+        },
+        {
+          "face_index_0based": 482,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.9495267170082207e-11,
+          "direction_cross_norm": 3.689968328872681e-13
+        },
+        {
+          "face_index_0based": 484,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.9495267170082207e-11,
+          "direction_cross_norm": 3.689968328872681e-13
+        }
+      ]
+    },
+    {
+      "object_name": "Part__Feature018",
+      "label": "GM1812-1218",
+      "point_world_mm": [
+        -2.209024629298214,
+        128.036779730988,
+        -18.15567287457525
+      ],
+      "direction_world": [
+        0.9881071496060432,
+        0.1506311872140066,
+        -0.030895085951001353
+      ],
+      "iges_evidence": [
+        {
+          "face_index_0based": 177,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.620152110633285e-11,
+          "direction_cross_norm": 3.6881227268505475e-13
+        },
+        {
+          "face_index_0based": 178,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.620152110633285e-11,
+          "direction_cross_norm": 3.6881227268505475e-13
+        },
+        {
+          "face_index_0based": 184,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.2733491867833656e-11,
+          "direction_cross_norm": 3.6881227268505475e-13
+        },
+        {
+          "face_index_0based": 189,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.620152110633285e-11,
+          "direction_cross_norm": 3.6881227268505475e-13
+        },
+        {
+          "face_index_0based": 193,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 3.620152110633285e-11,
+          "direction_cross_norm": 3.6881227268505475e-13
+        },
+        {
+          "face_index_0based": 314,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.8976295874536802e-11,
+          "direction_cross_norm": 3.6883434705438166e-13
+        },
+        {
+          "face_index_0based": 319,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.100130224889006e-12,
+          "direction_cross_norm": 3.6883434705438166e-13
+        },
+        {
+          "face_index_0based": 329,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.100130224889006e-12,
+          "direction_cross_norm": 3.6883434705438166e-13
+        },
+        {
+          "face_index_0based": 333,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.100130224889006e-12,
+          "direction_cross_norm": 3.6883434705438166e-13
+        },
+        {
+          "face_index_0based": 341,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.8976295874536802e-11,
+          "direction_cross_norm": 3.6883434705438166e-13
+        },
+        {
+          "face_index_0based": 343,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.8976295874536802e-11,
+          "direction_cross_norm": 3.6883434705438166e-13
+        },
+        {
+          "face_index_0based": 397,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.080272707765579e-12,
+          "direction_cross_norm": 3.681252444994473e-13
+        },
+        {
+          "face_index_0based": 398,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.080272707765579e-12,
+          "direction_cross_norm": 3.681252444994473e-13
+        },
+        {
+          "face_index_0based": 404,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.0436688163224528e-11,
+          "direction_cross_norm": 3.681252444994473e-13
+        },
+        {
+          "face_index_0based": 409,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.080272707765579e-12,
+          "direction_cross_norm": 3.681252444994473e-13
+        },
+        {
+          "face_index_0based": 413,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 7.080272707765579e-12,
+          "direction_cross_norm": 3.681252444994473e-13
+        },
+        {
+          "face_index_0based": 524,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.5440823200054255e-11,
+          "direction_cross_norm": 3.6885586859876963e-13
+        },
+        {
+          "face_index_0based": 525,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 8.131994989040915e-12,
+          "direction_cross_norm": 3.6885586859876963e-13
+        },
+        {
+          "face_index_0based": 526,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.1479767441041765e-11,
+          "direction_cross_norm": 3.6885586859876963e-13
+        },
+        {
+          "face_index_0based": 531,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.8896381245055474e-11,
+          "direction_cross_norm": 3.6885586859876963e-13
+        },
+        {
+          "face_index_0based": 550,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.1479767441041765e-11,
+          "direction_cross_norm": 3.6885586859876963e-13
+        },
+        {
+          "face_index_0based": 551,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 8.131994989040915e-12,
+          "direction_cross_norm": 3.6885586859876963e-13
+        },
+        {
+          "face_index_0based": 553,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.5440823200054255e-11,
+          "direction_cross_norm": 3.6885586859876963e-13
+        },
+        {
+          "face_index_0based": 556,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.0665416099419536e-11,
+          "direction_cross_norm": 3.6885586859876963e-13
+        },
+        {
+          "face_index_0based": 557,
+          "surface_type": "SurfaceOfRevolution",
+          "line_distance_mm": 1.0665416099419536e-11,
+          "direction_cross_norm": 3.6885586859876963e-13
+        }
+      ]
+    }
+  ]
+}

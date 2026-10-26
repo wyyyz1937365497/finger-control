@@ -1,0 +1,1294 @@
+{
+  "schema": "finger-model-1",
+  "units": "SI: m, kg, s, rad (meshes in m; CAD analysis sources in mm)",
+  "mjcf_path": "/home/wyyyz/WS/finger-control/simulation/models/finger.xml",
+  "urdf_path": "/home/wyyyz/WS/finger-control/simulation/models/finger.urdf",
+  "manifest_path": "/home/wyyyz/WS/finger-control/simulation/models/manifest.json",
+  "world_from_cad": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      -1.0,
+      0.0
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.03
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "joints": [
+    {
+      "name": "J1",
+      "body": "link1",
+      "type": "hinge",
+      "axis_point_cad_m": [
+        0.0,
+        0.029,
+        0.0
+      ],
+      "axis_direction_cad": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "range_rad": [
+        -0.6108652381980153,
+        0.6108652381980153
+      ],
+      "range_note": "Software exploration bounds around the CAD pose, NOT measured mechanical limits.",
+      "role": "flexion"
+    },
+    {
+      "name": "J2",
+      "body": "link2",
+      "type": "hinge",
+      "axis_point_cad_m": [
+        0.0085,
+        0.050563598783128,
+        -0.004422784219732
+      ],
+      "axis_direction_cad": [
+        0.0,
+        -0.2009215576360598,
+        -0.9796073334132914
+      ],
+      "range_rad": [
+        -0.3490658503988659,
+        0.3490658503988659
+      ],
+      "range_note": "Software exploration bounds around the CAD pose, NOT measured mechanical limits.",
+      "role": "abduction"
+    },
+    {
+      "name": "J3",
+      "body": "link3",
+      "type": "hinge",
+      "axis_point_cad_m": [
+        0.0036881494472420008,
+        0.089686013324243,
+        -0.016530223663645
+      ],
+      "axis_direction_cad": [
+        0.9881071496060431,
+        0.1506311872140066,
+        -0.03089508595100135
+      ],
+      "range_rad": [
+        -0.6108652381980153,
+        0.6108652381980153
+      ],
+      "range_note": "Software exploration bounds around the CAD pose, NOT measured mechanical limits.",
+      "role": "flexion"
+    },
+    {
+      "name": "J4",
+      "body": "link4",
+      "type": "hinge",
+      "axis_point_cad_m": [
+        -0.002209024629296,
+        0.128036779730991,
+        -0.018155672874576
+      ],
+      "axis_direction_cad": [
+        0.9881071496060431,
+        0.1506311872140066,
+        -0.03089508595100135
+      ],
+      "range_rad": [
+        -0.6108652381980153,
+        0.6108652381980153
+      ],
+      "range_note": "Software exploration bounds around the CAD pose, NOT measured mechanical limits.",
+      "role": "flexion"
+    }
+  ],
+  "bodies": {
+    "base": {
+      "parent": "world",
+      "origin_cad_m": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "origin_cad_note": "m in CAD world frame; base origin = CAD origin; link_i origin = joint axis point P_i",
+      "rest_orientation": "identity in CAD frame",
+      "parts": [
+        "Part__Feature",
+        "Part__Feature022",
+        "Part__Feature023"
+      ],
+      "mass_kg": 0.00383895539,
+      "mass_note": "reference: CAD solid volume x 1000 kg/m^3, UNIDENTIFIED",
+      "inertia_diag_kg_m2": [
+        4.1108813967916667e-07,
+        3.5062459228666663e-07,
+        6.363068558925e-07
+      ],
+      "inertia_note": "bbox box approximation about bbox center, UNIDENTIFIED",
+      "collision_proxy": {
+        "type": "box",
+        "center_body_m": [
+          0.0,
+          0.0165,
+          0.0
+        ],
+        "half_extents_m": [
+          0.015,
+          0.0165,
+          0.007
+        ],
+        "note": "coarse bbox proxy; NOT exact convex/concave contact geometry"
+      },
+      "gravcomp": 1
+    },
+    "link1": {
+      "parent": "base",
+      "origin_cad_m": [
+        0.0,
+        29.0,
+        0.0
+      ],
+      "origin_cad_note": "m in CAD world frame; base origin = CAD origin; link_i origin = joint axis point P_i",
+      "rest_orientation": "identity in CAD frame",
+      "parts": [
+        "Part__Feature001",
+        "Part__Feature002",
+        "Part__Feature003",
+        "Part__Feature004",
+        "Part__Feature005",
+        "Part__Feature019"
+      ],
+      "mass_kg": 0.0071118269559999996,
+      "mass_note": "reference: CAD solid volume x 1000 kg/m^3, UNIDENTIFIED",
+      "inertia_diag_kg_m2": [
+        1.3597059159018458e-06,
+        1.430921989112015e-06,
+        1.7316320601358307e-06
+      ],
+      "inertia_note": "bbox box approximation about bbox center, UNIDENTIFIED",
+      "collision_proxy": {
+        "type": "box",
+        "center_body_m": [
+          -0.0010000000000000009,
+          0.011213895,
+          -0.004472965
+        ],
+        "half_extents_m": [
+          0.0195,
+          0.018713865000000003,
+          0.014945215000000001
+        ],
+        "note": "coarse bbox proxy; NOT exact convex/concave contact geometry"
+      },
+      "gravcomp": 1,
+      "pos_in_parent_m": [
+        0.0,
+        0.029,
+        0.0
+      ]
+    },
+    "link2": {
+      "parent": "link1",
+      "origin_cad_m": [
+        8.5,
+        50.563598783128,
+        -4.422784219732
+      ],
+      "origin_cad_note": "m in CAD world frame; base origin = CAD origin; link_i origin = joint axis point P_i",
+      "rest_orientation": "identity in CAD frame",
+      "parts": [
+        "Part__Feature007",
+        "Part__Feature008",
+        "Part__Feature009",
+        "Part__Feature010",
+        "Part__Feature012",
+        "Part__Feature021"
+      ],
+      "mass_kg": 0.012011143126,
+      "mass_note": "reference: CAD solid volume x 1000 kg/m^3, UNIDENTIFIED",
+      "inertia_diag_kg_m2": [
+        4.865237574458677e-06,
+        3.4106209061252743e-06,
+        5.013264207269324e-06
+      ],
+      "inertia_note": "bbox box approximation about bbox center, UNIDENTIFIED",
+      "collision_proxy": {
+        "type": "box",
+        "center_body_m": [
+          0.0012171199999999986,
+          0.016532251216872,
+          -0.00038657578026799963
+        ],
+        "half_extents_m": [
+          0.02108123,
+          0.02842068,
+          0.020185289999999998
+        ],
+        "note": "coarse bbox proxy; NOT exact convex/concave contact geometry"
+      },
+      "gravcomp": 1,
+      "pos_in_parent_m": [
+        0.0085,
+        0.021563598783128,
+        -0.004422784219732
+      ]
+    },
+    "link3": {
+      "parent": "link2",
+      "origin_cad_m": [
+        3.688149447242001,
+        89.686013324243,
+        -16.530223663645
+      ],
+      "origin_cad_note": "m in CAD world frame; base origin = CAD origin; link_i origin = joint axis point P_i",
+      "rest_orientation": "identity in CAD frame",
+      "parts": [
+        "Part__Feature014",
+        "Part__Feature015",
+        "Part__Feature016",
+        "Part__Feature017",
+        "Part__Feature018",
+        "Part__Feature020"
+      ],
+      "mass_kg": 0.010219826956,
+      "mass_note": "reference: CAD solid volume x 1000 kg/m^3, UNIDENTIFIED",
+      "inertia_diag_kg_m2": [
+        3.213423689482347e-06,
+        2.2517305853945304e-06,
+        4.120442532193861e-06
+      ],
+      "inertia_note": "bbox box approximation about bbox center, UNIDENTIFIED",
+      "collision_proxy": {
+        "type": "box",
+        "center_body_m": [
+          -0.0017926544472419998,
+          0.017112216675757,
+          0.005469728663645
+        ],
+        "half_extents_m": [
+          0.021531855000000003,
+          0.02731159000000001,
+          0.014048775
+        ],
+        "note": "coarse bbox proxy; NOT exact convex/concave contact geometry"
+      },
+      "gravcomp": 1,
+      "pos_in_parent_m": [
+        -0.004811850552757999,
+        0.03912241454111501,
+        -0.012107439443913
+      ]
+    },
+    "link4": {
+      "parent": "link3",
+      "origin_cad_m": [
+        -2.2090246292959996,
+        128.03677973099101,
+        -18.155672874576
+      ],
+      "origin_cad_note": "m in CAD world frame; base origin = CAD origin; link_i origin = joint axis point P_i",
+      "rest_orientation": "identity in CAD frame",
+      "parts": [
+        "Part__Feature006",
+        "Part__Feature011",
+        "Part__Feature013"
+      ],
+      "mass_kg": 0.025815018756000004,
+      "mass_note": "reference: CAD solid volume x 1000 kg/m^3, UNIDENTIFIED",
+      "inertia_diag_kg_m2": [
+        1.0045505417619526e-05,
+        9.92723155466107e-06,
+        7.132375916589063e-06
+      ],
+      "inertia_note": "bbox box approximation about bbox center, UNIDENTIFIED",
+      "collision_proxy": {
+        "type": "box",
+        "center_body_m": [
+          -0.0007551953707039989,
+          0.010326125269008984,
+          -0.019246837125424
+        ],
+        "half_extents_m": [
+          0.0201881,
+          0.020525695,
+          0.0273148
+        ],
+        "note": "coarse bbox proxy; NOT exact convex/concave contact geometry"
+      },
+      "gravcomp": 1,
+      "pos_in_parent_m": [
+        -0.005897174076538001,
+        0.03835076640674801,
+        -0.0016254492109309985
+      ]
+    }
+  },
+  "parts": {
+    "Part__Feature": {
+      "label": "GM1812-1215",
+      "volume_mm3": 2258.293338,
+      "mesh": "meshes/Part__Feature.stl"
+    },
+    "Part__Feature022": {
+      "label": "\u7535\u673a\u4e0b\u56fa\u5b9a006",
+      "volume_mm3": 790.331026,
+      "mesh": "meshes/Part__Feature022.stl"
+    },
+    "Part__Feature023": {
+      "label": "\u7535\u673a\u4e0b\u56fa\u5b9a007",
+      "volume_mm3": 790.331026,
+      "mesh": "meshes/Part__Feature023.stl"
+    },
+    "Part__Feature001": {
+      "label": "\u7535\u673a\u6cd5\u5170",
+      "volume_mm3": 326.597407,
+      "mesh": "meshes/Part__Feature001.stl"
+    },
+    "Part__Feature002": {
+      "label": "\u7535\u673a\u6cd5\u5170001",
+      "volume_mm3": 326.597407,
+      "mesh": "meshes/Part__Feature002.stl"
+    },
+    "Part__Feature003": {
+      "label": "GM1812-1216",
+      "volume_mm3": 2258.293338,
+      "mesh": "meshes/Part__Feature003.stl"
+    },
+    "Part__Feature004": {
+      "label": "\u7535\u673a\u4e0b\u56fa\u5b9a",
+      "volume_mm3": 790.331026,
+      "mesh": "meshes/Part__Feature004.stl"
+    },
+    "Part__Feature005": {
+      "label": "\u5173\u8282\u57fa\u5ea7",
+      "volume_mm3": 2619.676752,
+      "mesh": "meshes/Part__Feature005.stl"
+    },
+    "Part__Feature019": {
+      "label": "\u7535\u673a\u4e0b\u56fa\u5b9a003",
+      "volume_mm3": 790.331026,
+      "mesh": "meshes/Part__Feature019.stl"
+    },
+    "Part__Feature007": {
+      "label": "\u7535\u673a\u6cd5\u5170003",
+      "volume_mm3": 326.597407,
+      "mesh": "meshes/Part__Feature007.stl"
+    },
+    "Part__Feature008": {
+      "label": "\u7535\u673a\u6cd5\u5170004",
+      "volume_mm3": 326.597407,
+      "mesh": "meshes/Part__Feature008.stl"
+    },
+    "Part__Feature009": {
+      "label": "\u524d\u540e\u5f2f\u66f2\u5173\u8282\u57fa\u5ea7",
+      "volume_mm3": 7518.992922,
+      "mesh": "meshes/Part__Feature009.stl"
+    },
+    "Part__Feature010": {
+      "label": "\u7535\u673a\u4e0b\u56fa\u5b9a001",
+      "volume_mm3": 790.331026,
+      "mesh": "meshes/Part__Feature010.stl"
+    },
+    "Part__Feature012": {
+      "label": "GM1812-1217",
+      "volume_mm3": 2258.293338,
+      "mesh": "meshes/Part__Feature012.stl"
+    },
+    "Part__Feature021": {
+      "label": "\u7535\u673a\u4e0b\u56fa\u5b9a005",
+      "volume_mm3": 790.331026,
+      "mesh": "meshes/Part__Feature021.stl"
+    },
+    "Part__Feature014": {
+      "label": "\u7535\u673a\u6cd5\u5170006",
+      "volume_mm3": 326.597407,
+      "mesh": "meshes/Part__Feature014.stl"
+    },
+    "Part__Feature015": {
+      "label": "\u7535\u673a\u6cd5\u5170007",
+      "volume_mm3": 326.597407,
+      "mesh": "meshes/Part__Feature015.stl"
+    },
+    "Part__Feature016": {
+      "label": "\u624b\u6307\u5f88\u626b\u5173\u8282\u57fa\u5ea7",
+      "volume_mm3": 5727.676752,
+      "mesh": "meshes/Part__Feature016.stl"
+    },
+    "Part__Feature017": {
+      "label": "\u7535\u673a\u4e0b\u56fa\u5b9a002",
+      "volume_mm3": 790.331026,
+      "mesh": "meshes/Part__Feature017.stl"
+    },
+    "Part__Feature018": {
+      "label": "GM1812-1218",
+      "volume_mm3": 2258.293338,
+      "mesh": "meshes/Part__Feature018.stl"
+    },
+    "Part__Feature020": {
+      "label": "\u7535\u673a\u4e0b\u56fa\u5b9a004",
+      "volume_mm3": 790.331026,
+      "mesh": "meshes/Part__Feature020.stl"
+    },
+    "Part__Feature006": {
+      "label": "\u7535\u673a\u6cd5\u5170002",
+      "volume_mm3": 326.597407,
+      "mesh": "meshes/Part__Feature006.stl"
+    },
+    "Part__Feature011": {
+      "label": "\u624b\u6307\u672b\u7aef\u5173\u8282\u57fa\u5ea7",
+      "volume_mm3": 25161.823942,
+      "mesh": "meshes/Part__Feature011.stl"
+    },
+    "Part__Feature013": {
+      "label": "\u7535\u673a\u6cd5\u5170005",
+      "volume_mm3": 326.597407,
+      "mesh": "meshes/Part__Feature013.stl"
+    }
+  },
+  "mesh_files": {
+    "Part__Feature": "meshes/Part__Feature.stl",
+    "Part__Feature022": "meshes/Part__Feature022.stl",
+    "Part__Feature023": "meshes/Part__Feature023.stl",
+    "Part__Feature001": "meshes/Part__Feature001.stl",
+    "Part__Feature002": "meshes/Part__Feature002.stl",
+    "Part__Feature003": "meshes/Part__Feature003.stl",
+    "Part__Feature004": "meshes/Part__Feature004.stl",
+    "Part__Feature005": "meshes/Part__Feature005.stl",
+    "Part__Feature019": "meshes/Part__Feature019.stl",
+    "Part__Feature007": "meshes/Part__Feature007.stl",
+    "Part__Feature008": "meshes/Part__Feature008.stl",
+    "Part__Feature009": "meshes/Part__Feature009.stl",
+    "Part__Feature010": "meshes/Part__Feature010.stl",
+    "Part__Feature012": "meshes/Part__Feature012.stl",
+    "Part__Feature021": "meshes/Part__Feature021.stl",
+    "Part__Feature014": "meshes/Part__Feature014.stl",
+    "Part__Feature015": "meshes/Part__Feature015.stl",
+    "Part__Feature016": "meshes/Part__Feature016.stl",
+    "Part__Feature017": "meshes/Part__Feature017.stl",
+    "Part__Feature018": "meshes/Part__Feature018.stl",
+    "Part__Feature020": "meshes/Part__Feature020.stl",
+    "Part__Feature006": "meshes/Part__Feature006.stl",
+    "Part__Feature011": "meshes/Part__Feature011.stl",
+    "Part__Feature013": "meshes/Part__Feature013.stl"
+  },
+  "marker_dictionary": "DICT_4X4_50",
+  "camera": {
+    "name": "phone_oblique",
+    "width": 960,
+    "height": 720,
+    "fovy_deg": 38,
+    "K": [
+      [
+        1045.515915963296,
+        0.0,
+        480.0
+      ],
+      [
+        0.0,
+        1045.515915963296,
+        360.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "distortion": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "world_from_camera_cv": [
+      [
+        0.5665288228870652,
+        0.19581707375731314,
+        -0.8004378592141423,
+        0.32
+      ],
+      [
+        0.8240419241993676,
+        -0.13462423820815278,
+        0.5503010282097228,
+        -0.22
+      ],
+      [
+        -0.0,
+        -0.9713557474540402,
+        -0.23762998945419847,
+        0.21
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "mujoco": {
+      "pos": [
+        0.32,
+        -0.22,
+        0.21
+      ],
+      "quat": [
+        0.696200949896906,
+        0.5464143563324252,
+        0.2874306115686398,
+        0.3662229267669423
+      ]
+    },
+    "note": "world_from_camera_cv is GROUND TRUTH FOR EVALUATION ONLY. The estimator must obtain extrinsics by PnP on fixed ID0 and must never read this field as a calibration result. Intrinsics K are the known calibration input (pinhole, square pixels, fy=(h/2)/tan(fovy/2), matching MuJoCo rendering)."
+  },
+  "markers": [
+    {
+      "id": 0,
+      "body": "base",
+      "kind": "fixed_calibration_board",
+      "marker_size_m": 0.03,
+      "marker_size_note": "side of the black pattern incl. its black border ring; equals the square cv2 detects",
+      "board_total_m": 0.0375,
+      "quiet_zone_m": 0.00375,
+      "T_body_marker": [
+        [
+          0.6633750580473103,
+          0.09113962356404955,
+          0.7427160301066156,
+          0.03926261725118125
+        ],
+        [
+          0.0,
+          0.9925549489924748,
+          -0.12179767333798229,
+          0.01979294395532543
+        ],
+        [
+          -0.748287065477366,
+          0.08079753862061129,
+          0.658436196903028,
+          -0.02888065846526485
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "corners_marker_m": [
+        [
+          -0.015,
+          0.015,
+          0.0
+        ],
+        [
+          0.015,
+          0.015,
+          0.0
+        ],
+        [
+          0.015,
+          -0.015,
+          0.0
+        ],
+        [
+          -0.015,
+          -0.015,
+          0.0
+        ]
+      ],
+      "corners_note": "ArUco detection order in marker frame: TL[-h,+h,0], TR[+h,+h,0], BR[+h,-h,0], BL[-h,-h,0]; +x right, +y up, +z front normal; h = half black-pattern side",
+      "dictionary": "DICT_4X4_50",
+      "print": {
+        "board_mm": 37.5,
+        "pattern_mm": 30.0,
+        "quiet_zone_mm_per_side": 3.75,
+        "px_per_mm": 24,
+        "instruction": "print at 100% scale on a rigid flat tab"
+      },
+      "texture": {
+        "png": "markers/marker_0.png",
+        "pattern_px": 720,
+        "total_px": 900,
+        "quiet_px_per_side": 90,
+        "cell_px": 120,
+        "px_per_mm": 24
+      },
+      "carrier": null,
+      "mounting": {
+        "type": "fixed_stand",
+        "plate_center_cad_mm": [
+          38.0,
+          20.0,
+          -30.0
+        ],
+        "plate_thickness_mm": 3.0,
+        "texture_standoff_mm": 1.7,
+        "post_center_cad_mm": [
+          30.0,
+          10.0,
+          -35.0
+        ],
+        "post_half_extents_mm": [
+          2.0,
+          10.0,
+          2.0
+        ],
+        "note": "non-CAD fixture: small stand beside the base, NOT a CAD part; plate faces the camera; collision disabled everywhere"
+      }
+    },
+    {
+      "id": 1,
+      "body": "link1",
+      "kind": "side_tab",
+      "marker_size_m": 0.014,
+      "marker_size_note": "side of the black pattern incl. its black border ring; equals the square cv2 detects",
+      "board_total_m": 0.0175,
+      "quiet_zone_m": 0.00175,
+      "T_body_marker": [
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.020399999999999998
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          -0.004285467367735997
+        ],
+        [
+          -1.0,
+          0.0,
+          0.0,
+          -0.001172074522593
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "corners_marker_m": [
+        [
+          -0.007,
+          0.007,
+          0.0
+        ],
+        [
+          0.007,
+          0.007,
+          0.0
+        ],
+        [
+          0.007,
+          -0.007,
+          0.0
+        ],
+        [
+          -0.007,
+          -0.007,
+          0.0
+        ]
+      ],
+      "corners_note": "ArUco detection order in marker frame: TL[-h,+h,0], TR[+h,+h,0], BR[+h,-h,0], BL[-h,-h,0]; +x right, +y up, +z front normal; h = half black-pattern side",
+      "dictionary": "DICT_4X4_50",
+      "print": {
+        "board_mm": 17.5,
+        "pattern_mm": 14.0,
+        "quiet_zone_mm_per_side": 1.75,
+        "px_per_mm": 24,
+        "instruction": "print at 100% scale on a rigid flat tab"
+      },
+      "texture": {
+        "png": "markers/marker_1.png",
+        "pattern_px": 336,
+        "total_px": 420,
+        "quiet_px_per_side": 42,
+        "cell_px": 56,
+        "px_per_mm": 24
+      },
+      "carrier": "Part__Feature005",
+      "carrier_face": {
+        "face_index": 14,
+        "area_mm2": 324.919188023691,
+        "center_cad_mm": [
+          18.5,
+          34.714532632264,
+          -1.172074522593
+        ],
+        "recorded_normal_global": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "outward_normal_resolved_by_camera_check": true,
+        "flipped_vs_recorded": false,
+        "camera_visibility_mm": 301.5,
+        "provenance": "step_geometry.json planes (FreeCAD Surface.Axis ignores Face.Orientation)"
+      },
+      "mounting": {
+        "type": "side_tab",
+        "tab_plate_mm": [
+          17.5,
+          17.5,
+          1.5
+        ],
+        "air_gap_mm": 0.2,
+        "offset_cad_mm": [
+          0.0,
+          -10.0,
+          0.0
+        ],
+        "texture_standoff_mm": 1.9,
+        "tab_center_body_m": [
+          0.01945,
+          -0.004285467367735997,
+          -0.001172074522593
+        ],
+        "note": "non-CAD rigid clamp-on tab; keep clear of the joint rotation zone and screws; verify fit on the physical part before bonding"
+      }
+    },
+    {
+      "id": 2,
+      "body": "link2",
+      "kind": "side_tab",
+      "marker_size_m": 0.014,
+      "marker_size_note": "side of the black pattern incl. its black border ring; equals the square cv2 detects",
+      "board_total_m": 0.0175,
+      "quiet_zone_m": 0.00175,
+      "T_body_marker": [
+        [
+          -0.03125166656014994,
+          -0.15055761101529896,
+          0.9881071496060431,
+          0.021100416486079483
+        ],
+        [
+          0.0,
+          0.9885900290001407,
+          0.1506311872140066,
+          0.01314294086952961
+        ],
+        [
+          -0.9995115473756235,
+          0.004707475636371655,
+          -0.03089508595100135,
+          -0.0026956720936639035
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "corners_marker_m": [
+        [
+          -0.007,
+          0.007,
+          0.0
+        ],
+        [
+          0.007,
+          0.007,
+          0.0
+        ],
+        [
+          0.007,
+          -0.007,
+          0.0
+        ],
+        [
+          -0.007,
+          -0.007,
+          0.0
+        ]
+      ],
+      "corners_note": "ArUco detection order in marker frame: TL[-h,+h,0], TR[+h,+h,0], BR[+h,-h,0], BL[-h,-h,0]; +x right, +y up, +z front normal; h = half black-pattern side",
+      "dictionary": "DICT_4X4_50",
+      "print": {
+        "board_mm": 17.5,
+        "pattern_mm": 14.0,
+        "quiet_zone_mm_per_side": 1.75,
+        "px_per_mm": 24,
+        "instruction": "print at 100% scale on a rigid flat tab"
+      },
+      "texture": {
+        "png": "markers/marker_2.png",
+        "pattern_px": 336,
+        "total_px": 420,
+        "quiet_px_per_side": 42,
+        "cell_px": 56,
+        "px_per_mm": 24
+      },
+      "carrier": "Part__Feature009",
+      "carrier_face": {
+        "face_index": 40,
+        "area_mm2": 1000.0,
+        "center_cad_mm": [
+          27.723012901828,
+          63.420340396951,
+          -7.059755650089
+        ],
+        "recorded_normal_global": [
+          0.9881071496060431,
+          0.1506311872140066,
+          -0.03089508595100135
+        ],
+        "outward_normal_resolved_by_camera_check": true,
+        "flipped_vs_recorded": false,
+        "camera_visibility_mm": 299.3464824812062,
+        "provenance": "step_geometry.json planes (FreeCAD Surface.Axis ignores Face.Orientation)"
+      },
+      "mounting": {
+        "type": "side_tab",
+        "tab_plate_mm": [
+          17.5,
+          17.5,
+          1.5
+        ],
+        "air_gap_mm": 0.2,
+        "offset_cad_mm": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "texture_standoff_mm": 1.9,
+        "tab_center_body_m": [
+          0.020161714693953742,
+          0.012999841241676304,
+          -0.0026663217620104523
+        ],
+        "note": "non-CAD rigid clamp-on tab; keep clear of the joint rotation zone and screws; verify fit on the physical part before bonding"
+      }
+    },
+    {
+      "id": 3,
+      "body": "link3",
+      "kind": "side_tab",
+      "marker_size_m": 0.014,
+      "marker_size_note": "side of the black pattern incl. its black border ring; equals the square cv2 detects",
+      "board_total_m": 0.0175,
+      "quiet_zone_m": 0.00175,
+      "T_body_marker": [
+        [
+          -0.03125166656014994,
+          -0.15055761101529896,
+          0.9881071496060431,
+          0.01974977587322248
+        ],
+        [
+          0.0,
+          0.9885900290001407,
+          0.1506311872140066,
+          0.0072064178433966
+        ],
+        [
+          -0.9995115473756235,
+          0.004707475636371655,
+          -0.03089508595100135,
+          0.006486663253909097
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "corners_marker_m": [
+        [
+          -0.007,
+          0.007,
+          0.0
+        ],
+        [
+          0.007,
+          0.007,
+          0.0
+        ],
+        [
+          0.007,
+          -0.007,
+          0.0
+        ],
+        [
+          -0.007,
+          -0.007,
+          0.0
+        ]
+      ],
+      "corners_note": "ArUco detection order in marker frame: TL[-h,+h,0], TR[+h,+h,0], BR[+h,-h,0], BL[-h,-h,0]; +x right, +y up, +z front normal; h = half black-pattern side",
+      "dictionary": "DICT_4X4_50",
+      "print": {
+        "board_mm": 17.5,
+        "pattern_mm": 14.0,
+        "quiet_zone_mm_per_side": 1.75,
+        "px_per_mm": 24,
+        "instruction": "print at 100% scale on a rigid flat tab"
+      },
+      "texture": {
+        "png": "markers/marker_3.png",
+        "pattern_px": 336,
+        "total_px": 420,
+        "quiet_px_per_side": 42,
+        "cell_px": 56,
+        "px_per_mm": 24
+      },
+      "carrier": "Part__Feature016",
+      "carrier_face": {
+        "face_index": 16,
+        "area_mm2": 408.919188023693,
+        "center_cad_mm": [
+          21.560521736213,
+          96.606231911933,
+          -9.984859746429
+        ],
+        "recorded_normal_global": [
+          0.9881071496060431,
+          0.1506311872140066,
+          -0.03089508595100135
+        ],
+        "outward_normal_resolved_by_camera_check": true,
+        "flipped_vs_recorded": false,
+        "camera_visibility_mm": 300.34648248120544,
+        "provenance": "step_geometry.json planes (FreeCAD Surface.Axis ignores Face.Orientation)"
+      },
+      "mounting": {
+        "type": "side_tab",
+        "tab_plate_mm": [
+          17.5,
+          17.5,
+          1.5
+        ],
+        "air_gap_mm": 0.2,
+        "offset_cad_mm": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "texture_standoff_mm": 1.9,
+        "tab_center_body_m": [
+          0.01881107408109674,
+          0.007063318215543294,
+          0.006516013585562548
+        ],
+        "note": "non-CAD rigid clamp-on tab; keep clear of the joint rotation zone and screws; verify fit on the physical part before bonding"
+      }
+    },
+    {
+      "id": 4,
+      "body": "link4",
+      "kind": "side_tab",
+      "marker_size_m": 0.014,
+      "marker_size_note": "side of the black pattern incl. its black border ring; equals the square cv2 detects",
+      "board_total_m": 0.0175,
+      "quiet_zone_m": 0.00175,
+      "T_body_marker": [
+        [
+          -0.03125166656014994,
+          -0.15055761101529896,
+          0.9881071496060431,
+          0.013765749457872482
+        ],
+        [
+          0.0,
+          0.9885900290001407,
+          0.1506311872140066,
+          0.01661728171940059
+        ],
+        [
+          -0.9995115473756235,
+          0.004707475636371655,
+          -0.03089508595100135,
+          -0.0257284821475359
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "corners_marker_m": [
+        [
+          -0.007,
+          0.007,
+          0.0
+        ],
+        [
+          0.007,
+          0.007,
+          0.0
+        ],
+        [
+          0.007,
+          -0.007,
+          0.0
+        ],
+        [
+          -0.007,
+          -0.007,
+          0.0
+        ]
+      ],
+      "corners_note": "ArUco detection order in marker frame: TL[-h,+h,0], TR[+h,+h,0], BR[+h,-h,0], BL[-h,-h,0]; +x right, +y up, +z front normal; h = half black-pattern side",
+      "dictionary": "DICT_4X4_50",
+      "print": {
+        "board_mm": 17.5,
+        "pattern_mm": 14.0,
+        "quiet_zone_mm_per_side": 1.75,
+        "px_per_mm": 24,
+        "instruction": "print at 100% scale on a rigid flat tab"
+      },
+      "texture": {
+        "png": "markers/marker_4.png",
+        "pattern_px": 336,
+        "total_px": 420,
+        "quiet_px_per_side": 42,
+        "cell_px": 56,
+        "px_per_mm": 24
+      },
+      "carrier": "Part__Feature011",
+      "carrier_face": {
+        "face_index": 37,
+        "area_mm2": 456.0,
+        "center_cad_mm": [
+          9.679321244325,
+          144.367862194685,
+          -43.825454358805
+        ],
+        "recorded_normal_global": [
+          -0.9881071496060431,
+          -0.1506311872140066,
+          0.03089508595100135
+        ],
+        "outward_normal_resolved_by_camera_check": true,
+        "flipped_vs_recorded": true,
+        "camera_visibility_mm": 303.846482481193,
+        "provenance": "step_geometry.json planes (FreeCAD Surface.Axis ignores Face.Orientation)"
+      },
+      "mounting": {
+        "type": "side_tab",
+        "tab_plate_mm": [
+          17.5,
+          17.5,
+          1.5
+        ],
+        "air_gap_mm": 0.2,
+        "offset_cad_mm": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "texture_standoff_mm": 1.9,
+        "tab_center_body_m": [
+          0.01282704766574674,
+          0.01647418209154728,
+          -0.02569913181588245
+        ],
+        "note": "non-CAD rigid clamp-on tab; keep clear of the joint rotation zone and screws; verify fit on the physical part before bonding"
+      }
+    }
+  ],
+  "imu": {
+    "site_name": "tip_imu",
+    "body": "link4",
+    "carrier": "Part__Feature011",
+    "gyro_sensor": "tip_gyro",
+    "accel_sensor": "tip_accel",
+    "T_link4_sensor": [
+      [
+        -0.099076804261,
+        0.11759271982,
+        -0.988107149606,
+        -0.022440465320401
+      ],
+      [
+        0.470030758857,
+        -0.86970186338,
+        -0.150631187214,
+        0.008914044362979979
+      ],
+      [
+        -0.877071760226,
+        -0.479364810012,
+        0.030895085951,
+        -0.026892663112783495
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "T_units": "m; sensor frame per scene_config rotation_carrier_from_sensor",
+    "noise": {
+      "gyro_std_rad_s": 0.005,
+      "accel_std_m_s2": 0.03,
+      "seed": 20261026,
+      "note": "run.py adds seeded Gaussian noise to ideal MuJoCo sensordata; these values describe software measurement noise, not identified MPU6500 bias, drift, or temperature effects"
+    },
+    "note": "Proposed back-side mounting frame, not a measured real MPU6500 mounting transform."
+  },
+  "tcp": {
+    "site_name": "tip_tcp",
+    "T_link4_tcp": [
+      [
+        0.988107149606,
+        -0.099076804261,
+        -0.11759271982,
+        -0.0043638656876997285
+      ],
+      [
+        0.150631187214,
+        0.470030758857,
+        0.86970186338,
+        0.019923062724782198
+      ],
+      [
+        -0.030895085951,
+        -0.877071760226,
+        0.479364810012,
+        -0.04243174130907664
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "note": "orientation is the CAD-world TCP orientation at q=0, expressed in the CAD-aligned link4 frame; TCP is a geometric end-face center, not a measured contact point"
+  },
+  "reference_dynamics": {
+    "gravity_m_s2": [
+      0,
+      0,
+      -9.81
+    ],
+    "gravity_compensation": true,
+    "timestep_s": 0.002,
+    "integrator": "implicitfast",
+    "density_kg_m3": 1000,
+    "drive_torque_Nm": [
+      0.03,
+      0.03,
+      0.03,
+      0.03
+    ],
+    "joint_damping_Nms": 0.1,
+    "motor_direction_signs": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "note": "Numerical reference values for kinematics/control/estimator development; not identified worm-drive dynamics. Plant contract: MJCF motor per joint, runtime ctrl = electrical direction (+/-1) * drive_torque_Nm; motor gear carries the physical motor direction sign, independent of the controller-side pulse_control.direction_signs.",
+    "identified": false,
+    "statement": "ALL dynamics numbers (density-derived mass, bbox inertia, drive torque, joint damping) are numerical reference values for kinematics/control/perception development. Worm-drive dynamics NOT identified; virtual pulse counts/durations do NOT map 1:1 to hardware PWM/ms."
+  },
+  "kinematics_runtime": {
+    "backend": "pinocchio",
+    "urdf_root_link": "world",
+    "fixed_joints": [
+      "world_to_base"
+    ],
+    "actuated_joint_order": [
+      "J1",
+      "J2",
+      "J3",
+      "J4"
+    ],
+    "body_frames": [
+      "base",
+      "link1",
+      "link2",
+      "link3",
+      "link4"
+    ],
+    "fixed_frames": [
+      "tip_tcp",
+      "tip_imu",
+      "marker_0",
+      "marker_1",
+      "marker_2",
+      "marker_3",
+      "marker_4"
+    ],
+    "note": "Runtime FK/frames/Jacobians: pinocchio on the generated URDF. hand_dh.json DH rows are an offline CAD-analysis reference only, never a runtime FK path."
+  },
+  "collision": {
+    "proxies": "one bbox box per body",
+    "excluded_adjacent_pairs": [
+      [
+        "base",
+        "link1"
+      ],
+      [
+        "link1",
+        "link2"
+      ],
+      [
+        "link2",
+        "link3"
+      ],
+      [
+        "link3",
+        "link4"
+      ]
+    ],
+    "visual_contype": 0,
+    "marker_collision": false,
+    "note": "coarse reference proxies; NOT exact convex/concave contact geometry"
+  },
+  "scene": {
+    "gravity_m_s2": [
+      0,
+      0,
+      -9.81
+    ],
+    "gravity_compensation": "gravcomp=1 on all bodies (numerical reference); gravity kept so the virtual accelerometer reads specific force at rest",
+    "timestep_s": 0.002,
+    "ground": "world plane at z=0.0299 m (0.1 mm below the CAD y=0 resting plane)"
+  },
+  "markers_note": "OpenCV DICT_4X4_50 textures on thin box faces; all five IDs and corner order are checked against actual MuJoCo-rendered pixels. The URDF carries untextured tab visuals; marker textures are MJCF-only.",
+  "no_serial": "this model builder performs no serial/hardware access",
+  "sourcehash": {
+    "step_input_sha256": "ff7363341fc8432c2d563d416c16374cfc6cef1b28df7cb51aa55eb3f9e91a89",
+    "geometry_sha256": "08da851885ce8c7f23e88a6f6350e894a20cec7a77a4ed25f42807f1f1fc2dcd",
+    "geometry_file": "analysis/step_geometry.json",
+    "kinematics_file": "analysis/hand_dh.json",
+    "scene_config_sha256": "25b89ba0e9b9d3bf2e81e9d4bd18badaa99b31f381894aa6cd7f56c51571c6da"
+  },
+  "assumptions": [
+    "Base calibration board (ID0) and the four marker tabs are non-CAD added fixtures (proposed mounting); they are visual-only with collision disabled and must be clamped or bonded on the physical part without covering joint rotation zones or screws.",
+    "Marker tab faces chosen from CAD planar faces (face_index recorded per marker); outward normals re-resolved by a camera-facing check because the recorded FreeCAD Surface.Axis sign ignores Face.Orientation (flips recorded in carrier_face).",
+    "link1 carrier face area 324.9 mm^2 is only slightly above the 17.5 mm board footprint (306.25 mm^2): expect slight overhang; rigid clamp-plate mounting is the recommended physical mounting for IDs 1-4.",
+    "Reference dynamics are UNIDENTIFIED (mass = volume x 1000 kg/m^3 plastic placeholder, bbox box inertia, motor drive torque 0.03 Nm with gear as the physical motor direction sign, joint damping 0.1): suitable for kinematics/perception development only, not sim2real transfer.",
+    "Joint ranges are software exploration bounds around the CAD pose, not mechanical limits.",
+    "Collision uses one bbox box per body with adjacent-pair exclusion; not exact geometry.",
+    "gravity stays [0,0,-9.81]; gravcomp=1 provides the numerical reference compensation.",
+    "Camera extrinsics in this manifest are evaluation-only ground truth; estimation must calibrate extrinsics via PnP on fixed ID0."
+  ]
+}

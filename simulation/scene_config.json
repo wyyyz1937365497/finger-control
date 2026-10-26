@@ -1,0 +1,83 @@
+{
+  "schema": "finger-scene-1",
+  "geometry": "analysis/step_geometry.json",
+  "kinematics": "analysis/hand_dh.json",
+  "world_from_cad": {
+    "rotation": [[1, 0, 0], [0, 0, -1], [0, 1, 0]],
+    "translation_m": [0, 0, 0.03],
+    "note": "CAD +Y is displayed upright as world +Z."
+  },
+  "joint_names": ["J1", "J2", "J3", "J4"],
+  "joint_roles": ["flexion", "abduction", "flexion", "flexion"],
+  "exploration_ranges_deg": [[-35, 35], [-20, 20], [-35, 35], [-35, 35]],
+  "range_note": "Software exploration bounds around the CAD pose, NOT measured mechanical limits.",
+  "rigid_groups": {
+    "base": ["Part__Feature", "Part__Feature022", "Part__Feature023"],
+    "link1": ["Part__Feature001", "Part__Feature002", "Part__Feature003", "Part__Feature004", "Part__Feature005", "Part__Feature019"],
+    "link2": ["Part__Feature007", "Part__Feature008", "Part__Feature009", "Part__Feature010", "Part__Feature012", "Part__Feature021"],
+    "link3": ["Part__Feature014", "Part__Feature015", "Part__Feature016", "Part__Feature017", "Part__Feature018", "Part__Feature020"],
+    "link4": ["Part__Feature006", "Part__Feature011", "Part__Feature013"]
+  },
+  "marker_dictionary": "DICT_4X4_50",
+  "markers": [
+    {"id": 0, "body": "base", "marker_size_m": 0.03, "tilt_deg": [30, 0, 0], "kind": "fixed_calibration_board"},
+    {"id": 1, "body": "link1", "carrier": "Part__Feature005", "marker_size_m": 0.014, "offset_cad_mm": [0, -10, 0], "kind": "side_tab"},
+    {"id": 2, "body": "link2", "carrier": "Part__Feature009", "marker_size_m": 0.014, "offset_cad_mm": [0, 0, 0], "kind": "side_tab"},
+    {"id": 3, "body": "link3", "carrier": "Part__Feature016", "marker_size_m": 0.014, "offset_cad_mm": [0, 0, 0], "kind": "side_tab"},
+    {"id": 4, "body": "link4", "carrier": "Part__Feature011", "marker_size_m": 0.014, "offset_cad_mm": [0, 0, 0], "kind": "side_tab"}
+  ],
+  "camera": {
+    "name": "phone_oblique",
+    "width": 960,
+    "height": 720,
+    "fovy_deg": 38,
+    "position_world_m": [0.32, -0.22, 0.21],
+    "lookat_world_m": [0.0, 0.0, 0.115],
+    "up_world": [0, 0, 1],
+    "distortion": [0, 0, 0, 0, 0]
+  },
+  "imu": {
+    "site_name": "tip_imu",
+    "body": "link4",
+    "carrier": "Part__Feature011",
+    "position_carrier_mm": [-1.5, 30, -2.5],
+    "rotation_carrier_from_sensor": [[0, 0, -1], [1, 0, 0], [0, -1, 0]],
+    "gyro_noise_std_rad_s": 0.005,
+    "accel_noise_std_m_s2": 0.03,
+    "note": "Proposed back-side mounting frame, not a measured real MPU6500 mounting transform."
+  },
+  "reference_dynamics": {
+    "gravity_m_s2": [0, 0, -9.81],
+    "gravity_compensation": true,
+    "timestep_s": 0.002,
+    "integrator": "implicitfast",
+    "density_kg_m3": 1000,
+    "drive_torque_Nm": [0.03, 0.03, 0.03, 0.03],
+    "joint_damping_Nms": 0.1,
+    "motor_direction_signs": [1, 1, 1, 1],
+    "note": "Numerical reference values for kinematics/control/estimator development; not identified worm-drive dynamics. Plant contract: MJCF motor per joint, runtime ctrl = electrical direction (+/-1) * drive_torque_Nm; motor gear carries the physical motor direction sign, independent of the controller-side pulse_control.direction_signs."
+  },
+  "pulse_control": {
+    "nominal_speed_rad_s": [0.3, 0.3, 0.3, 0.3],
+    "direction_signs": [1, 1, 1, 1],
+    "proportional_gain": 0.65,
+    "tolerance_deg": 1.0,
+    "min_pulse_s": 0.010,
+    "max_pulse_s": 0.080,
+    "settle_s": 0.080,
+    "max_observation_age_s": 0.150,
+    "required_good_frames": 3,
+    "goal_timeout_s": 20,
+    "note": "Timed-pulse closed loop. nominal_speed_rad_s is the reference time-per-angle calibration used only to size pulse durations (NOT a velocity command); direction_signs is the controller electrical-to-positive-joint polarity calibration; feedback is camera+IMU estimate packets only."
+  },
+  "calibration": {
+    "stationary_s": 0.3,
+    "pulse_s": 0.012,
+    "pulse_count": 3,
+    "settle_s": 0.12,
+    "max_excursion_deg": 1.5,
+    "min_excitation_deg": 0.3,
+    "max_on_time_per_joint_s": 0.18,
+    "note": "Micro-motion mount calibration: each joint individually runs +3, -3, -3, +3 pulses with declared polarity, settling after every pulse. The 12 ms pulse is an integer number of 2 ms steps; cumulative on-time and IMU excursion are bounded. Abort instead of increasing the motion budget on insufficient excitation."
+  }
+}

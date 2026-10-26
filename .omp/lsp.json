@@ -1,0 +1,21 @@
+{
+  "servers": {
+    "pylsp": {
+      "command": "/home/wyyyz/.pixi/bin/pixi",
+      "args": ["run", "--manifest-path", "/home/wyyyz/WS/finger-control/simulation/pixi.toml", "pylsp"],
+      "fileTypes": [".py"],
+      "languageId": "python",
+      "rootMarkers": [".git", "simulation/pixi.toml"],
+      "settings": {
+        "pylsp": {
+          "plugins": {
+            "jedi": {
+              "environment": "/home/wyyyz/WS/finger-control/simulation/.pixi/envs/default/bin/python",
+              "extra_paths": ["/home/wyyyz/WS/finger-control/simulation"]
+            }
+          }
+        }
+      }
+    }
+  }
+}
