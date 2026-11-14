@@ -373,3 +373,82 @@ PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
 M2～M4 尚未激励，M1 反向也未完成，因此完整通道↔连杆、电机↔关节排列仍未确认，不能生成有效安装顺序。用户选择本次结束并计划关闭 VM，不追加盲试或放宽限值；后续先检查固定、安装及机构振动。
 
 后续测试授权：在电机供电已确认、机构就绪且没有未排除的保护/故障时，可直接执行既定限值内的电机测试，不再逐轮 ask。涉及固件上传仍须先断开 VM，上传后用 ask 确认恢复供电。触发保护后先停机分析，不把“可直接测试”解释为可忽略保护或自动放宽限值。
+
+## 无 ArUco 视觉选型：复杂背景仿真
+
+新增离线评测入口 `simulation/finger_sim/vision_benchmark.py`；`simulation/vision/benchmark_features.py` 执行实际 KLT、XFeat、混合跟踪及 YOLOE，`simulation/finger_sim/vision_edge.py` 执行 CAD 边缘拟合。没有更换主固件、连接实物相机或启用电机。
+
+评测直接渲染现有机械指 CAD，隐藏 ArUco 及其安装夹具，所有连杆使用相同灰色材质。图像为 480×360；背景使用 OpenCV 公开样例照片，下载 URL/SHA256 随数据保存。覆盖纯色、照片杂物、运动干扰、亮度变化/模糊、局部遮挡、完全遮挡后恢复、快速运动。另加同色干扰物及末端色点局部被遮挡场景。合成遮挡会修改输入图像，不把仿真分割/未来关节角提供给跟踪器。
+
+相机外参通过底座 CAD 对应点加 0.25px 点击噪声后 PnP 求解，不直接使用真实相机位姿。估计器已知 CAD、固定底座、内参及初始参考姿态 q=0；仿真真值只在产生预测后用于评分。这不是未知初始姿态的自动初始化实验。
+
+### 对比结果
+
+首轮 7 类场景，每类 30 帧，共 210 个时刻。表中“受理”要求输出完整四关节姿态；RMSE **只统计受理帧**，不能脱离覆盖率比较；“误受理”定义为受理但任一关节误差超过 5°。双视角是两台标定相机的联合重投影拟合，不是额外深度传感器。
+
+| 方法 | 受理率 | 关节 RMSE | TCP RMSE | 误受理 |
+|---|---:|---:|---:|---:|
+| 单目 KLT＋CAD | 55.7% | 6.10° | 10.59mm | 83 |
+| 单目 XFeat＋CAD | 32.4% | 7.95° | 7.86mm | 15 |
+| 单目混合特征＋CAD | 31.9% | 7.78° | 7.17mm | 20 |
+| 双视角混合特征＋CAD | 31.4% | 5.72° | 1.85mm | 6 |
+| 单目参考标定色点＋CAD | 84.8% | 0.61° | 0.79mm | 0 |
+| 双视角色点＋CAD | 89.5% | 0.52° | 0.44mm | 0 |
+
+直接 CAD 边缘法只受理 3.8%，有 6 帧误受理；YOLOE 掩膜辅助边缘法没有受理完整姿态。分割轮廓好看不等于能稳定解算关节。
+
+色点方法增加每连杆一个不同颜色的 6mm 球状标记，没有二维码/二进制编码，但**不是无标记方法**。必须先在已知 q=0 的首帧校准各相机的色点参考锚点；只使用名义 CAD 色点位置时，首轮单目误受理达 169 帧。相机/安装标定不可省略。平面贴纸、真实材质和光照效果尚未验证。
+
+换用两张新照片、新随机种子及新轨迹的留出集，以及专门同色干扰回归：
+
+| 数据集 / 方法 | 受理率 | 关节 RMSE | TCP RMSE | 误受理 |
+|---|---:|---:|---:|---:|
+| 留出集 280 帧 / 单目色点 | 84.3% | 0.80° | 0.77mm | 4 |
+| 留出集 280 帧 / 双视角色点 | 93.9% | 0.50° | 0.46mm | 0 |
+| 同色干扰 40 帧 / 单目色点 | 32.5% | 0.35° | 0.52mm | 0 |
+| 同色干扰 40 帧 / 双视角色点 | 92.5% | 0.38° | 0.46mm | 0 |
+
+单目留出集的 4 帧大误差均发生于光照/模糊场景；很低的重投影残差仍可能掩盖关节角误差。单目同色干扰主要表现为拒绝/不能持续恢复，不能只看其低 RMSE。双视角假设局部遮挡只挡住主视角；两视角同时完全遮挡时所有方法均未受理。
+
+同色干扰最初也触发一次双视角误受理，已增加已识别标签的一致性门限：所有色点必须满足几何一致性，使用 1px 坐标噪声预算的 99% χ² 残差门限；可观测性只在几何内点上计算。该场景属于修复后的**回归验证**，不是独立留出；噪声预算也不是实物标定出的置信保证。最后一次留出集单/双视角中位处理时间约 16/29ms，不含渲染、图像 I/O、相机传输和实际融合，不等于实机帧率。
+
+### 推荐及边界
+
+默认沿用现有单 RGB 相机：优先采用**非编码色点观测＋CAD 四自由度约束＋IMU**，而不是把 YOLOE/XFeat 的二维匹配当作关节真值。视觉校正长期漂移及位置，IMU 提供高频运动信息；视觉丢失时明确无有效视觉测量，不能把保持的旧姿态当新测量。IMU 融合、实际相机标定及实物色标验证尚未在本次实现/验证，不能据此开启视觉电机闭环。
+
+若要求复杂遮挡时仍持续获得完整四关节姿态，双视角更合适，但需第二台已标定、时间同步的相机；没有默认当前硬件具备。现实金属反光、动态曝光/白平衡、滚动快门及两视角相关遮挡仍是未验证风险。以上毫米误差仅为合成数据结果，不是实机精度承诺。
+
+### 复现
+
+在仓库根目录执行，使用现有仿真环境及已安装的视觉环境/本地预训练权重。输出图片、预测及报告位于忽略的 `simulation/results/vision-benchmark/`：
+
+```bash
+MUJOCO_GL=egl PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.vision_benchmark prepare \
+  --output simulation/results/vision-benchmark/clutter-v1 --frames 30
+simulation/vision/.venv/bin/python -u simulation/vision/benchmark_features.py \
+  --dataset simulation/results/vision-benchmark/clutter-v1/dataset.json \
+  --output simulation/results/vision-benchmark/clutter-v1/features.json --threads 4
+PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.vision_benchmark score \
+  --output simulation/results/vision-benchmark/clutter-v1 \
+  --features simulation/results/vision-benchmark/clutter-v1/features.json
+
+# 新背景、新轨迹；仅评估色点，不需要重新运行神经网络
+MUJOCO_GL=egl PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.vision_benchmark prepare \
+  --output simulation/results/vision-benchmark/clutter-holdout --frames 40 --holdout
+PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.vision_benchmark score \
+  --output simulation/results/vision-benchmark/clutter-holdout --methods color_ref color_ref_stereo
+
+MUJOCO_GL=egl PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.vision_benchmark prepare \
+  --output simulation/results/vision-benchmark/clutter-samecolor \
+  --frames 40 --holdout --scenarios same_color_distractors
+PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.vision_benchmark score \
+  --output simulation/results/vision-benchmark/clutter-samecolor --methods color_ref color_ref_stereo
+```
+
+每个目录的 `report.json` 保存逐场景指标、假设及来源，`predictions.json` 保存逐帧受理状态；拒绝帧中保留的上一姿态不得作为有效输出。算法参考：[XFeat](https://github.com/verlab/accelerated_features)、[FoundationPose](https://github.com/NVlabs/FoundationPose)、[OpenCV 背景来源](https://github.com/opencv/opencv/tree/4.x/samples/data)。FoundationPose 是 RGB-D 刚体姿态路线，未作为现有单目四关节系统的即插即用方案。
