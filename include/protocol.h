@@ -1,5 +1,5 @@
 #pragma once
-// Serial line protocol parser: HELP / STATUS / ARM / STOP / MOVE.
+// Serial parser: HELP / STATUS / ARM / STOP / MOVE / IMU / IMUALL / STREAM.
 // Pure C++: fixed-size locals only, no allocation, no Arduino.
 #include <cstddef>
 #include <cstdint>
@@ -8,15 +8,17 @@
 #include "config.h"
 
 enum class Direction : uint8_t { FWD, REV };
-enum class CmdId : uint8_t { NONE, HELP, STATUS, ARM, STOP, MOVE };
+enum class CmdId : uint8_t { NONE, HELP, STATUS, ARM, STOP, MOVE, IMU, IMUALL, STREAM };
 enum class ParseErr : uint8_t { NONE, SYNTAX, RANGE };
 
 struct ParsedLine {
   CmdId cmd = CmdId::NONE;
   ParseErr err = ParseErr::NONE;   // != NONE: executor replies ERR and acts no further
   uint8_t motor = 0;               // MOVE only: 1..NUM_MOTORS
+  uint8_t channel = 0;             // IMU only: 0..IMU_COUNT-1
   Direction dir = Direction::FWD;  // MOVE only
   uint32_t duration_ms = 0;        // MOVE only
+  uint8_t stream_hz = 0;          // STREAM only: 0 disables output
 };
 
 namespace detail {
@@ -119,6 +121,32 @@ inline ParsedLine parse_line(const char* s, size_t len,
     return out;
   }
 
+  if (tok_eq(0, "IMU") || tok_eq(0, "STREAM")) {
+    if (n != 2) {
+      out.err = ParseErr::SYNTAX;
+      return out;
+    }
+    uint32_t v = 0;
+    bool big = false;
+    if (!detail::parse_u32(tok[1], tlen[1], v, big)) {
+      out.err = ParseErr::SYNTAX;
+      return out;
+    }
+    const bool stream = tok_eq(0, "STREAM");
+    if (big || (stream ? v > cfg::IMU_STREAM_MAX_HZ : v >= cfg::IMU_COUNT)) {
+      out.err = ParseErr::RANGE;
+      return out;
+    }
+    if (stream) {
+      out.stream_hz = static_cast<uint8_t>(v);
+      out.cmd = CmdId::STREAM;
+    } else {
+      out.channel = static_cast<uint8_t>(v);
+      out.cmd = CmdId::IMU;
+    }
+    return out;
+  }
+
   if (n != 1) {
     out.err = ParseErr::SYNTAX;
     return out;
@@ -131,6 +159,8 @@ inline ParsedLine parse_line(const char* s, size_t len,
     out.cmd = CmdId::ARM;
   } else if (tok_eq(0, "STOP")) {
     out.cmd = CmdId::STOP;
+  } else if (tok_eq(0, "IMUALL")) {
+    out.cmd = CmdId::IMUALL;
   } else {
     out.err = ParseErr::SYNTAX;  // unknown command
   }

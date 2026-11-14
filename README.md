@@ -330,3 +330,31 @@ pixi run --manifest-path simulation/pixi.toml demo \
 `python-lsp-server` 安装在同一个 Pixi 环境。项目 `.omp/lsp.json` 通过 `pixi run ... pylsp` 启动服务，Jedi 指向 `simulation/.pixi/envs/default/bin/python`，并加入 `simulation` 模块路径。已实际验证 `pinocchio` 定义解析到该环境的 `site-packages`，并能查询控制/估计模块的运动学引用。配置中的绝对路径对应当前工作目录，移动工程后应同步更新。
 
 交互窗口通过 Pixi activation 中的 `PYGLFW_LIBRARY_VARIANT=x11` 使用 X11/XWayland，这是 [pyGLFW 的官方后端选择方式](https://github.com/FlorianRhiem/pyGLFW#linux)；离屏评估使用 EGL。查看器关闭会等待 MuJoCo 3.17 原生渲染对象完成销毁，再让解释器退出，避免 GLFW 清理与后台交换帧竞争。
+
+## 主程序定版：IMU＋电机，摄像头可选
+
+唯一正式入口为 `src/main.cpp`，采集实现为 `src/imu_array.cpp`。IMU 与四电机控制是固定功能；摄像头仅作为上位机可选测量，不是 ESP32 启动、IMU 读取或电机实验的前提。独立诊断固件仅用于排障，不是新主程序。
+
+当前接线：TCA SDA→GPIO8、SCL→GPIO9、/RESET→GPIO10，地址 0x70；IMU 分别接 CH0～CH3，每通道自动检测 0x68/0x69。硬件 I²C 100kHz、超时 20ms；每路目标采样 50Hz，`STREAM 20` 保持原 `IMUALL` 协议。WHO=0x70/0x71 使用 21°C、333.87 LSB/°C 温度换算。主固件保持启动时初始化一次：缺失通道接好后重启；动态接入排障可用 `tca9548a_test`。
+
+`esp32s3_n16r8` 保持常规 170/255、2000ms 参数；`imu_motor_calibration` 只把同一程序的参数改为 90/255、120ms，不另建入口。电机引脚、ARM/MOVE/STOP 语义不变。所有硬件 I²C 访问留在 core0 的采集任务；core1 只读取快照并处理电机定时。单通道查询补齐 CRLF，避免读取端一直等待换行。
+
+常规主程序已远程编译、烧录及前台串口验证：51 项 native 测试通过；四路 IMU 查询有效；8s 20Hz 推流每路 158 帧且设备序号/时间戳递增，推流期间 STOP 正常，未 ARM 的 MOVE 被拒绝。记录在 `artifacts/esp32s3_n16r8/main-smoke.json`。没有在这一步启用电机。
+
+```bash
+python3 tools/fingerctl.py remote-build --env esp32s3_n16r8
+python3 tools/fingerctl.py fetch --env esp32s3_n16r8 --artifacts-dir artifacts/esp32s3_n16r8
+# 电机 VM 断开、仅 USB 供电时烧录
+python3 tools/fingerctl.py flash --port /dev/ttyACM0 --motor-power-off --artifacts-dir artifacts/esp32s3_n16r8 --baud 460800
+```
+
+电机动态辨识先构建/烧录 `imu_motor_calibration`，确认 STOP、STATUS 及四路新鲜数据，再由 ask 确认打开电机电源；供电后不再上传固件。前台串口执行、不使用摄像头；若需改用局域网，先停机并告知用户。仅辨识安装顺序时运行：
+
+```bash
+PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.host.calibrate_imu --port /dev/ttyACM0 --execute --mapping-only
+```
+
+该命令使用前台串口轮询，错误直接传播并执行 STOP；默认每方向 4 次短脉冲（首次 20ms，其余 40ms），静置 3s 测零偏，测得运动达到 5°、数据过期 150ms 或角速度超过 2rad/s 时停止。要求底座固定、每个串联连杆各装一块 IMU、关节双向有余量；无法唯一辨识时报告失败，不强行输出排列。成功时生成 `mapping.json`，给出通道到连杆及电机到关节的排列。它不是安装旋转/绝对零位标定档案，不能当作 `profile.json` 加载。
+
+受限参数预检也已通过：`duty=90/255 max_ms=120 imu=tca9548a`，3s 静置采集四路各 61 帧，前台串口命令应答正常，最后 STOP 确认为 DISARMED；尚未在此预检中启用电机。

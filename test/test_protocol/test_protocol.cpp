@@ -1,5 +1,6 @@
 #include <unity.h>
 
+#include <cstdio>
 #include <cstring>
 
 #include "protocol.h"
@@ -112,6 +113,69 @@ void test_cr_inside_line_is_garbage(void) {
   TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("AR\rM").err);
 }
 
+void test_imu_valid_channels(void) {
+  // Channels are 0-based mux ports, unlike 1-based motors.
+  for (uint8_t ch = 0; ch < cfg::IMU_COUNT; ++ch) {
+    char line[8];
+    snprintf(line, sizeof(line), "IMU %u", static_cast<unsigned>(ch));
+    const ParsedLine r = p(line);
+    TEST_ASSERT_EQUAL(CmdId::IMU, r.cmd);
+    TEST_ASSERT_EQUAL(ParseErr::NONE, r.err);
+    TEST_ASSERT_EQUAL_UINT8(ch, r.channel);
+  }
+}
+
+void test_imu_range_rejected(void) {
+  TEST_ASSERT_EQUAL(ParseErr::RANGE, p("IMU 4").err);
+  TEST_ASSERT_EQUAL(ParseErr::RANGE, p("IMU 255").err);
+  TEST_ASSERT_EQUAL(ParseErr::RANGE, p("IMU 4294967296").err);   // 2^32
+  TEST_ASSERT_EQUAL(ParseErr::RANGE, p("IMU 99999999999").err);  // 11 digits
+  // Errors never yield a command or re-target a channel.
+  TEST_ASSERT_EQUAL(CmdId::NONE, p("IMU 4").cmd);
+  TEST_ASSERT_EQUAL_UINT8(0, p("IMU 4").channel);
+}
+
+void test_imu_syntax_rejected(void) {
+  // Missing, malformed, signed, duplicated or trailing arguments.
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("IMU").err);
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("IMU x").err);
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("IMU -1").err);
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("IMU +1").err);
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("IMU 1 2").err);
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("IMU 1 FWD").err);
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("IMU 1.0").err);
+  // Case-sensitive like every other command.
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("imu 1").err);
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("Imu 1").err);
+}
+
+void test_imu_whitespace_and_leading_zeros(void) {
+  const ParsedLine a = p("  IMU\t 2 ");
+  TEST_ASSERT_EQUAL(CmdId::IMU, a.cmd);
+  TEST_ASSERT_EQUAL_UINT8(2, a.channel);
+  const ParsedLine b = p("IMU 02");
+  TEST_ASSERT_EQUAL(CmdId::IMU, b.cmd);
+  TEST_ASSERT_EQUAL_UINT8(2, b.channel);
+}
+
+void test_stream_disable_and_upper_rate_boundary(void) {
+  const auto off = p("STREAM 0");
+  TEST_ASSERT_EQUAL(CmdId::STREAM, off.cmd);
+  TEST_ASSERT_EQUAL_UINT8(0, off.stream_hz);
+  const auto max = p("STREAM 20");
+  TEST_ASSERT_EQUAL(CmdId::STREAM, max.cmd);
+  TEST_ASSERT_EQUAL_UINT8(20, max.stream_hz);
+  TEST_ASSERT_EQUAL(ParseErr::RANGE, p("STREAM 21").err);
+  TEST_ASSERT_EQUAL(ParseErr::RANGE, p("STREAM 42949672960").err);
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("STREAM -1").err);
+}
+
+void test_aggregate_query_rejects_extra_arguments(void) {
+  TEST_ASSERT_EQUAL(CmdId::IMUALL, p("IMUALL").cmd);
+  TEST_ASSERT_EQUAL(ParseErr::SYNTAX, p("IMUALL 0").err);
+  TEST_ASSERT_EQUAL(CmdId::NONE, p("IMUALL 0").cmd);
+}
+
 int run_all(void) {
   UNITY_BEGIN();
   RUN_TEST(test_single_commands);
@@ -126,6 +190,12 @@ int run_all(void) {
   RUN_TEST(test_leading_zero_numbers_are_decimal);
   RUN_TEST(test_error_lines_never_yield_a_command);
   RUN_TEST(test_cr_inside_line_is_garbage);
+  RUN_TEST(test_imu_valid_channels);
+  RUN_TEST(test_imu_range_rejected);
+  RUN_TEST(test_imu_syntax_rejected);
+  RUN_TEST(test_imu_whitespace_and_leading_zeros);
+  RUN_TEST(test_stream_disable_and_upper_rate_boundary);
+  RUN_TEST(test_aggregate_query_rejects_extra_arguments);
   return UNITY_END();
 }
 
