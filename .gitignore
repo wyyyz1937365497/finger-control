@@ -19,4 +19,3 @@ artifacts/
 .vscode/c_cpp_properties.json
 .pixi/
 simulation/results/
-simulation/vision/models/

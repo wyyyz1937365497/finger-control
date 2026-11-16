@@ -443,27 +443,17 @@ pixi run --manifest-path simulation/pixi.toml imu-record --port /dev/ttyACM0
 
 已执行：实物无界面链路连续运行约 12s，四路各收到 226 份测量，完成 188 次 EKF 更新，接受 752 次陀螺和 752 次重力方向观测，拒绝数均为 0；相关 17 项测试通过。记录见 `simulation/results/live-imu-smoke/`。无窗口持续运行可写入 `simulation/results/live-imu-headless/`；未用摄像头测量实物角度误差。
 
-### 6.1.2 笔记本视觉：YOLOE + XFeat
+### 6.1.2 实物标记视觉：ArUco＋AprilTag 四边形检测
 
-视觉入口在 `simulation/vision/`，用 **uv** 单独管理 Python 3.11 环境，不修改已有 Pixi 仿真环境。uv 已加入 `~/.bashrc` 和 `~/.zshrc`；默认 PyPI 源在 `~/.config/uv/uv.toml` 配为 USTC，项目中的 PyTorch/torchvision 使用官方 CPU 专用索引。
-
-从仓库根目录运行：
+视觉入口为 `simulation/vision/live_benchmark.py`，独立 uv 环境只依赖 NumPy 和带 ArUco/GUI 的 OpenCV contrib；不加载神经网络模型。先按第 7 节接通 Jetson 视频的 SSH 隧道，再从仓库根目录运行：
 
 ```bash
-uv sync --project simulation/vision
-uv run --project simulation/vision python simulation/vision/setup_models.py
-uv run --project simulation/vision python simulation/vision/live.py
+uv sync --locked --project simulation/vision
+QT_QPA_PLATFORM=xcb uv run --project simulation/vision python \
+  simulation/vision/live_benchmark.py --show --seconds 900
 ```
 
-使用 `/dev/video0`，显示/推理图像为 640×360；CPU 默认 4 线程。按 **R** 框选机械手并按 Enter，建立视觉参考；**C** 清除参考，**Q/Esc** 或窗口关闭按钮正常退出（状态码 0）。黄色框/区域是 [YOLOE-26n](https://docs.ultralytics.com/models/yoloe/) 的视觉提示检测/分割；绿色点是 [XFeat](https://github.com/verlab/accelerated_features) 学习特征，紫色线是经二维 RANSAC 筛选的参考帧对应。
-
-不使用人体 YOLO Pose 的关键点冒充机械关节。这里输出的是检测和二维图像对应，尚未作为三维视觉观测送入 EKF；现有贴纸也可能贡献 XFeat 特征，不能据此宣称已验证无标记姿态估计。
-
-`--roi X Y WIDTH HEIGHT` 可在启动时给定显示图像坐标中的参考框；`--no-window --seconds 20` 用于无界面实测。结果默认写入 `simulation/results/learned-vision/{live.json,preview.jpg,report.json}`，包含真实检测置信度、特征匹配/内点数、耗时和处理频率。权重及上游 XFeat 源码下载到被忽略的 `simulation/vision/models/`，`downloads.json` 记录来源、固定版本和 SHA256。
-
-本机 CPU 4 线程实测：640×360 图像、YOLOE 输入 416，20s 处理 187 帧（9.35 FPS）；最近 120 帧耗时中位数为 YOLOE 32.8ms、XFeat 45.9ms。报告在 `simulation/results/learned-vision-smoke/report.json`。检测框存在漏检，框选参考需对应当前机械手位置；以上是运行速度，不是检测准确率或三维姿态精度。
-
-窗口生命周期回归：`uv run --frozen --project simulation/vision python -m unittest discover -s simulation/vision/tests -v`。已通过真实 Qt 窗口创建、显示、销毁后检查退出的测试；无桌面显示时跳过该 GUI 测试。
+默认 `tcp://127.0.0.1:8081`，原生 3264×2464；也可通过 `--camera /dev/video0` 使用 USB 摄像头，实际尺寸如实记录，不放大伪造分辨率。Q/Esc 或关闭窗口退出。当前入口输出 ID 和像素角点；相机内参标定与实时外参重定位是后续融合输入的前提，不把二维检出率当三维精度。
 
 ### 6.1.3 自动 IMU 映射与安装标定（实物电机实验）
 
@@ -708,95 +698,6 @@ M2～M4 尚未激励，M1 反向也未完成，因此完整通道↔连杆、电
 
 后续测试授权：在电机供电已确认、机构就绪且没有未排除的保护/故障时，可直接执行既定限值内的电机测试，不再逐轮 ask。涉及固件上传仍须先断开 VM，上传后用 ask 确认恢复供电。触发保护后先停机分析，不把“可直接测试”解释为可忽略保护或自动放宽限值。
 
-## 历史评测：无 ArUco 路线（当前不采用）
-
-新增离线评测入口 `simulation/finger_sim/vision_benchmark.py`；`simulation/vision/benchmark_features.py` 执行实际 KLT、XFeat、混合跟踪及 YOLOE，`simulation/finger_sim/vision_edge.py` 执行 CAD 边缘拟合。没有更换主固件、连接实物相机或启用电机。
-
-评测直接渲染现有机械指 CAD，隐藏 ArUco 及其安装夹具，所有连杆使用相同灰色材质。图像为 480×360；背景使用 OpenCV 公开样例照片，下载 URL/SHA256 随数据保存。覆盖纯色、照片杂物、运动干扰、亮度变化/模糊、局部遮挡、完全遮挡后恢复、快速运动。另加同色干扰物及末端色点局部被遮挡场景。合成遮挡会修改输入图像，不把仿真分割/未来关节角提供给跟踪器。
-
-相机外参通过底座 CAD 对应点加 0.25px 点击噪声后 PnP 求解，不直接使用真实相机位姿。估计器已知 CAD、固定底座、内参及初始参考姿态 q=0；仿真真值只在产生预测后用于评分。这不是未知初始姿态的自动初始化实验。
-
-### 对比结果
-
-首轮 7 类场景，每类 30 帧，共 210 个时刻。表中“受理”要求输出完整四关节姿态；RMSE **只统计受理帧**，不能脱离覆盖率比较；“误受理”定义为受理但任一关节误差超过 5°。双视角是两台标定相机的联合重投影拟合，不是额外深度传感器。
-
-| 方法 | 受理率 | 关节 RMSE | TCP RMSE | 误受理 |
-|---|---:|---:|---:|---:|
-| 单目 KLT＋CAD | 55.7% | 6.10° | 10.59mm | 83 |
-| 单目 XFeat＋CAD | 32.4% | 7.95° | 7.86mm | 15 |
-| 单目混合特征＋CAD | 31.9% | 7.78° | 7.17mm | 20 |
-| 双视角混合特征＋CAD | 31.4% | 5.72° | 1.85mm | 6 |
-| 单目参考标定色点＋CAD | 84.8% | 0.61° | 0.79mm | 0 |
-| 双视角色点＋CAD | 89.5% | 0.52° | 0.44mm | 0 |
-
-直接 CAD 边缘法只受理 3.8%，有 6 帧误受理；YOLOE 掩膜辅助边缘法没有受理完整姿态。分割轮廓好看不等于能稳定解算关节。
-
-色点方法增加每连杆一个不同颜色的 6mm 球状标记，没有二维码/二进制编码，但**不是无标记方法**。必须先在已知 q=0 的首帧校准各相机的色点参考锚点；只使用名义 CAD 色点位置时，首轮单目误受理达 169 帧。相机/安装标定不可省略。平面贴纸、真实材质和光照效果尚未验证。
-
-换用两张新照片、新随机种子及新轨迹的留出集，以及专门同色干扰回归：
-
-| 数据集 / 方法 | 受理率 | 关节 RMSE | TCP RMSE | 误受理 |
-|---|---:|---:|---:|---:|
-| 留出集 280 帧 / 单目色点 | 84.3% | 0.80° | 0.77mm | 4 |
-| 留出集 280 帧 / 双视角色点 | 93.9% | 0.50° | 0.46mm | 0 |
-| 同色干扰 40 帧 / 单目色点 | 32.5% | 0.35° | 0.52mm | 0 |
-| 同色干扰 40 帧 / 双视角色点 | 92.5% | 0.38° | 0.46mm | 0 |
-
-单目留出集的 4 帧大误差均发生于光照/模糊场景；很低的重投影残差仍可能掩盖关节角误差。单目同色干扰主要表现为拒绝/不能持续恢复，不能只看其低 RMSE。双视角假设局部遮挡只挡住主视角；两视角同时完全遮挡时所有方法均未受理。
-
-同色干扰最初也触发一次双视角误受理，已增加已识别标签的一致性门限：所有色点必须满足几何一致性，使用 1px 坐标噪声预算的 99% χ² 残差门限；可观测性只在几何内点上计算。该场景属于修复后的**回归验证**，不是独立留出；噪声预算也不是实物标定出的置信保证。最后一次留出集单/双视角中位处理时间约 16/29ms，不含渲染、图像 I/O、相机传输和实际融合，不等于实机帧率。
-
-### 历史结论及边界
-
-该轮仿真当时建议非编码色点观测＋CAD 四自由度约束＋IMU；**现已被下节 Jetson 实拍 ArUco/AprilTag 路线取代，不再扩展神经网络识别**。仿真的毫米误差不是实物精度承诺，不能据此开启视觉电机闭环。
-
-若要求复杂遮挡时仍持续获得完整四关节姿态，双视角更合适，但需第二台已标定、时间同步的相机；没有默认当前硬件具备。现实金属反光、动态曝光/白平衡、滚动快门及两视角相关遮挡仍是未验证风险。以上毫米误差仅为合成数据结果，不是实机精度承诺。
-
-### 复现
-
-在仓库根目录执行，使用现有仿真环境及已安装的视觉环境/本地预训练权重。输出图片、预测及报告位于忽略的 `simulation/results/vision-benchmark/`：
-
-```bash
-MUJOCO_GL=egl PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
-  -m finger_sim.vision_benchmark prepare \
-  --output simulation/results/vision-benchmark/clutter-v1 --frames 30
-simulation/vision/.venv/bin/python -u simulation/vision/benchmark_features.py \
-  --dataset simulation/results/vision-benchmark/clutter-v1/dataset.json \
-  --output simulation/results/vision-benchmark/clutter-v1/features.json --threads 4
-PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
-  -m finger_sim.vision_benchmark score \
-  --output simulation/results/vision-benchmark/clutter-v1 \
-  --features simulation/results/vision-benchmark/clutter-v1/features.json
-
-# 新背景、新轨迹；仅评估色点，不需要重新运行神经网络
-MUJOCO_GL=egl PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
-  -m finger_sim.vision_benchmark prepare \
-  --output simulation/results/vision-benchmark/clutter-holdout --frames 40 --holdout
-PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
-  -m finger_sim.vision_benchmark score \
-  --output simulation/results/vision-benchmark/clutter-holdout --methods color_ref color_ref_stereo
-
-MUJOCO_GL=egl PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
-  -m finger_sim.vision_benchmark prepare \
-  --output simulation/results/vision-benchmark/clutter-samecolor \
-  --frames 40 --holdout --scenarios same_color_distractors
-PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
-  -m finger_sim.vision_benchmark score \
-  --output simulation/results/vision-benchmark/clutter-samecolor --methods color_ref color_ref_stereo
-```
-
-每个目录的 `report.json` 保存逐场景指标、假设及来源，`predictions.json` 保存逐帧受理状态；拒绝帧中保留的上一姿态不得作为有效输出。算法参考：[XFeat](https://github.com/verlab/accelerated_features)、[FoundationPose](https://github.com/NVlabs/FoundationPose)、[OpenCV 背景来源](https://github.com/opencv/opencv/tree/4.x/samples/data)。FoundationPose 是 RGB-D 刚体姿态路线，未作为现有单目四关节系统的即插即用方案。
-
-### 历史：笔记本摄像头 1280×720 神经检测
-
-当时的 `simulation/vision/live_benchmark.py` 复用 YOLOE、XFeat、KLT、混合跟踪组件完成下面的实测；**该入口现已切换为纯 ArUco/AprilTag，不再加载神经模型**。
-
-相机为 `Integrated_Webcam_HD`，MJPG 1280×720@30；手动参考框 `630 30 175 550`。12.03s 共处理 66 帧（5.49Hz）。YOLOE 在 66/66 帧检出机械指，XFeat 每帧保留 96 个对应（达到上限截断），KLT 与混合跟踪同样为 96。耗时中位数：XFeat 提取 135.8ms、匹配 0.5ms、YOLOE 28.5ms；参考帧 XFeat 提取 171.2ms。
-
-该次历史实测中，`conf=0.25` 在参考框下无检出，`conf=0.10` 时参考帧置信度约 0.18～0.24；未做误检率标定。当前入口不再提供这些神经检测参数。旧预览和参考掩膜保留在 `simulation/results/laptop-vision-hires/`。
-
-该次测试仅为静态场景和手动 ROI 初始化，相机未标定，不能证明关节姿态精度；保留记录，不再继续该神经识别分支。
-
 ## 当前视觉路线：Jetson ArUco＋AprilTag 四边形检测
 
 用户已确认当前识别效果足够，冻结检测方案，不再追加识别试验；下一步直接做 IMU＋图像 EKF 融合与虚拟机械指映射。神经网络不进入当前检测链；主固件仍为既有 IMU＋电机入口，未改动或启用电机。
@@ -818,4 +719,4 @@ QT_QPA_PLATFORM=xcb simulation/vision/.venv/bin/python -u \
   --output simulation/results/jetson-aruco/live-recall
 ```
 
-当前输出是标签 ID 和二维角点，不是已标定的毫米级姿态。SSH 接收/解码时间不是曝光时间；EKF 接入必须明确延迟、相机内外参、标记安装变换、IMU 通道及安装旋转的实物标定，不能拿仿真真值填补这些信息。检测器方法依据：[OpenCV DetectorParameters](https://docs.opencv.org/4.6.0/javadoc/org/opencv/aruco/DetectorParameters.html)。
+当前输出是标签 ID 和二维角点，不是已标定的毫米级姿态。相机内参/畸变持久化；**相机相对机械臂的外参不写死，按底座标签在线重定位**，相机移动后必须重新从当前像素求解。前提是底座标签与底座关系固定；IMU 通道和安装旋转属于一次性安装标定，零偏启动时静置测量。SSH 接收/解码时间不是曝光时间，不能拿仿真真值补齐实物标定或时间信息。检测器方法依据：[OpenCV DetectorParameters](https://docs.opencv.org/4.6.0/javadoc/org/opencv/aruco/DetectorParameters.html)。
