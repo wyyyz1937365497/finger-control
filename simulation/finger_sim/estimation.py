@@ -36,12 +36,27 @@ Honesty rules implemented here:
     ``"predicted"`` / ``"uninitialized"`` with visible-id counts.  PnP or
     least-squares failure never yields a fake ``"tracked"`` and there is no
     ground-truth fallback.
-  * ``use_imu=True`` consumes only runner-supplied sensor packets (noise is
-    added by the runner).  Gyro is mapped through the known sensor mounting
-    rotation and the shared angular Jacobian ``J_omega(q)``; it is never
-    hard-coded to a single joint axis.  Accelerometer gravity direction is
-    used only through a quasi-static gate, so large dynamic linear
-    acceleration is not mistaken for gravity.  No magnetometer.
+  * ``use_imu=True`` consumes only runner-supplied multi-IMU packets
+    (``manifest["imus"]``: imu_j1..imu_j4, one 6-axis unit per joint link;
+    noise is added by the runner).  Per sensor the gyro is mapped through
+    the known mounting rotation and that sensor body's shared Pinocchio
+    angular Jacobian; all admitted sensor-frame gyro equations are STACKED
+    into one rank-split least-squares solve for qdot: observable directions
+    (singular values above the rank floor) are solved from the MEASUREMENT
+    alone, only the unobservable nullspace is taken from the prior.
+    Stacking across link1..link4 is what separates
+    the parallel flexion axes (J1/J3/J4).  Each accelerometer is gated
+    independently (norm + its own gyro rate) before its gravity direction
+    joins the pose residual; a sensor that fails the gate contributes
+    nothing.  No magnetometer: six-axis IMUs provide no drift-free absolute
+    heading -- yaw is observable only through vision, gyro-only propagation
+    necessarily drifts there.
+  * Packets are keyed by manifest sensor ``name`` and carry their own
+    simulation-sample timestamp.  Missing, malformed, stale, future-stamped
+    or out-of-order packets exclude that sensor for the step and are
+    reported in ``notes`` / ``imu_sensors`` -- never silently filled in.
+    Losing vision keeps the status ``predicted`` (gyro propagation only),
+    never ``tracked``.
 """
 
 from __future__ import annotations
@@ -130,7 +145,8 @@ def truth_world_from_camera(manifest: Dict[str, Any]) -> np.ndarray:
 # estimator
 # ---------------------------------------------------------------------------
 class PoseEstimator:
-    """Marker-based 4-DOF finger pose estimator with optional IMU fusion.
+    """Marker-based 4-DOF finger pose estimator with optional 4x6-axis IMU
+    fusion (one IMU per joint link, stacked sensor-frame gyro equations).
 
     Statuses: ``"tracked"`` (vision update accepted AND the converged
     Jacobian has full rank over all 4 joints), ``"predicted"`` (propagated /
@@ -173,10 +189,29 @@ class PoseEstimator:
         self._q_hi = rng[:, 1]
 
         # --- IMU mounting (packets themselves come from the runner) ------
-        imu = manifest["imu"]
-        T_ls = np.asarray(imu["T_link4_sensor"], dtype=float).reshape(4, 4)
-        self._R_ls = T_ls[:3, :3]
-        self._imu_body = str(imu["body"])
+        # manifest["imus"]: one 6-axis unit per joint link, imu_j1..imu_j4.
+        # Only the mounting transform is used here; noise is the runner's job.
+        imus = manifest.get("imus")
+        if not isinstance(imus, list) or not imus:
+            raise KeyError("manifest is missing 'imus' (one 6-axis IMU per "
+                           "joint link); model/manifest contract violated")
+        self._imus: List[Dict[str, Any]] = []
+        seen_imu_names = set()
+        for k, entry in enumerate(imus):
+            name = str(entry["name"])
+            if name in seen_imu_names:
+                raise ValueError(f"duplicate manifest imu name {name!r}")
+            seen_imu_names.add(name)
+            T_bs = np.asarray(entry["T_body_sensor"], dtype=float).reshape(4, 4)
+            if not np.all(np.isfinite(T_bs)):
+                raise ValueError(f"manifest imus[{k}] ({name}) T_body_sensor "
+                                 "must be finite")
+            self._imus.append({
+                "name": name,
+                "body": str(entry["body"]),
+                "R_sb": np.ascontiguousarray(T_bs[:3, :3]),  # sensor <- body
+            })
+        self._imu_by_name = {e["name"]: e for e in self._imus}
         self.use_imu = bool(use_imu)
         self._g = np.asarray(
             manifest["reference_dynamics"]["gravity_m_s2"], dtype=float
@@ -197,6 +232,7 @@ class PoseEstimator:
         self._q = np.zeros(self._n)
         self._qdot = np.zeros(self._n)
         self._t_prev: Optional[float] = None
+        self._imu_last_t: Dict[str, float] = {}  # per sensor: last accepted stamp
         self._ever_tracked = False
         self._rvec: Optional[np.ndarray] = None  # world -> camera (from pixels)
         self._tvec: Optional[np.ndarray] = None
@@ -214,11 +250,12 @@ class PoseEstimator:
         self.max_nfev = int(cfg.get("max_nfev", 80))
         # singular-value floor (px per rad, residuals are scaled by pixel_sigma)
         self.obs_sv_min_px_per_rad = float(cfg.get("obs_sv_min_px_per_rad", 1.0))
-        self.qdot_ridge_tracked = float(cfg.get("qdot_ridge_tracked", 1.0))
-        self.qdot_ridge_predicted = float(cfg.get("qdot_ridge_predicted", 6.0))
         self.qdot_limit_rad_s = float(cfg.get("qdot_limit_rad_s", 8.0))
         self.qdot_lowpass_alpha = float(cfg.get("qdot_lowpass_alpha", 0.5))
         self.cache_extrinsics = bool(cfg.get("cache_extrinsics", True))
+        # per-sensor packet admission; stamps are simulation sample times
+        self.imu_max_age_s = float(cfg.get("imu_max_age_s", 0.050))
+        self.imu_future_tol_s = float(cfg.get("imu_future_tol_s", 1e-6))
 
     # ------------------------------------------------------------------ #
     # kinematics forwarders (shared Pinocchio instance; no local FK)
@@ -278,29 +315,34 @@ class PoseEstimator:
     def update(
         self,
         image_bgr: Optional[np.ndarray],
-        gyro_sensor_rad_s: Optional[Sequence[float]] = None,
-        accel_sensor_m_s2: Optional[Sequence[float]] = None,
+        imu_measurements: Optional[Dict[str, Dict[str, Any]]] = None,
         timestamp_s: Optional[float] = None,
     ) -> Dict[str, Any]:
         """One estimator step.  Returns q/qdot/status + observation quality.
 
-        ``gyro_sensor_rad_s`` / ``accel_sensor_m_s2`` are raw sensor-frame
-        packets (runner adds noise).  Ground-truth simulator state is never
-        consumed.
+        ``imu_measurements`` maps manifest IMU names (``imu_j1``..``imu_j4``)
+        to raw sensor-frame packets ``{"gyro_sensor_rad_s": (3,),
+        "accel_sensor_m_s2": (3,), "timestamp_s": float}`` (the runner adds
+        noise; timestamps are simulation sample times).  Ground-truth
+        simulator state is never consumed.  An absent dict, a missing name,
+        a malformed packet or a stale / future / out-of-order stamp excludes
+        that sensor for this step and is reported in ``notes`` and
+        ``imu_sensors`` -- never silently filled in.
         """
         notes: List[str] = []
         vis = self.detect_markers(image_bgr) if image_bgr is not None else {}
         known_vis = sorted(i for i in vis if i in self._marker_by_id)
-        gyro = _vec3(gyro_sensor_rad_s, "gyro_sensor_rad_s") if self.use_imu else None
-        accel = _vec3(accel_sensor_m_s2, "accel_sensor_m_s2") if self.use_imu else None
+        imu_packets = self._collect_imu(imu_measurements, timestamp_s, notes)
+        gyro_packets = [p for p in imu_packets if p["gyro"] is not None]
         dt = self._step_dt(timestamp_s, notes)
         q_prev = self._q.copy()
         if self._ever_tracked:
-            self._propagate(dt, gyro, notes)
+            self._propagate(dt, gyro_packets, notes)
 
         calibrated = self._ensure_extrinsic(vis, notes)
         active = [(self._marker_by_id[i], vis[i]) for i in known_vis if i != 0]
-        gate_hat = self._gravity_gate(accel, gyro)
+        gates = [(p["name"], p["gate"]) for p in imu_packets
+                 if p["gate"] is not None]
 
         if not calibrated:
             if self._ever_tracked:
@@ -310,7 +352,7 @@ class PoseEstimator:
                 self._q[:] = 0.0
                 self._qdot[:] = 0.0
                 status = "uninitialized"
-            return self._pack(status, known_vis, None, notes, 0, dt, gate_hat, None, None)
+            return self._pack(status, known_vis, None, notes, 0, dt, imu_packets, None, None)
 
         obs_rank: Optional[int] = None
         obs_sv_min: Optional[float] = None
@@ -320,7 +362,7 @@ class PoseEstimator:
             sol = least_squares(
                 self._residual,
                 x0,
-                args=(active, gate_hat),
+                args=(active, gates),
                 bounds=(self._q_lo, self._q_hi),
                 method="trf",
                 x_scale="jac",
@@ -344,7 +386,7 @@ class PoseEstimator:
                 fd = (self._q - q_prev) / dt if (dt is not None and self._ever_tracked) else None
                 first_lock = not self._ever_tracked
                 self._ever_tracked = True
-                self._update_qdot(self._q, fd, gyro, tracking=obs_rank == self._n)
+                self._update_qdot(self._q, fd, gyro_packets)
                 if obs_rank == self._n:
                     status = "tracked"
                 else:
@@ -353,7 +395,7 @@ class PoseEstimator:
                     if first_lock:
                         notes.append("initial_lock_from_partial_observation")
                 return self._pack(
-                    status, known_vis, rmse, notes, len(active), dt, gate_hat,
+                    status, known_vis, rmse, notes, len(active), dt, imu_packets,
                     obs_rank, obs_sv_min,
                 )
             if not sol.success:
@@ -369,7 +411,8 @@ class PoseEstimator:
                 notes.append("degenerate_observation")
         else:
             status = "uninitialized"
-        return self._pack(status, known_vis, None, notes, 0, dt, gate_hat, obs_rank, obs_sv_min)
+        return self._pack(status, known_vis, None, notes, 0, dt, imu_packets,
+                          obs_rank, obs_sv_min)
 
     # ------------------------------------------------------------------ #
     # camera extrinsics from pixels only (PnP on fixed ID0 board)
@@ -481,55 +524,174 @@ class PoseEstimator:
         self,
         q: np.ndarray,
         active: Sequence[Tuple[Dict[str, Any], np.ndarray]],
-        gate_hat: Optional[np.ndarray],
+        gates: Sequence[Tuple[str, np.ndarray]],
     ) -> np.ndarray:
         parts: List[np.ndarray] = []
         for m, obs in active:
             uv = self._project(self.marker_corners_world(q, m))
             parts.append(((obs - uv) / self.pixel_sigma).ravel())
-        if gate_hat is not None:
-            parts.append((gate_hat - self._specific_force_dir(q)) / self.accel_dir_sigma)
+        for name, gate_hat in gates:
+            parts.append(
+                (gate_hat - self._specific_force_dir(q, name)) / self.accel_dir_sigma
+            )
         return np.concatenate(parts)
 
     # ------------------------------------------------------------------ #
-    # IMU helpers (sensor-frame packets only; no simulator state)
+    # IMU helpers (multi-sensor sensor-frame packets; no simulator state)
     # ------------------------------------------------------------------ #
-    def _gyro_jacobian(self, q: np.ndarray) -> np.ndarray:
-        """3xN map qdot -> angular velocity of the IMU body, in sensor frame."""
+    def _collect_imu(
+        self,
+        imu_measurements: Optional[Dict[str, Dict[str, Any]]],
+        timestamp_s: Optional[float],
+        notes: List[str],
+    ) -> List[Dict[str, Any]]:
+        """Validate one packet per manifest IMU; returns per-sensor diagnostics.
+
+        Each returned dict carries ``name``, ``gyro`` ((3,) or None),
+        ``gate`` (unit gravity direction or None), ``gyro_used`` /
+        ``accel_used`` flags, ``age_s`` and an ``excluded`` reason.
+        Admission is per sensor and independent:
+          * name absent from the dict            -> ``imu_missing:<name>``
+          * malformed vector or missing stamp    -> ``imu_invalid:<name>``
+          * stamp older than ``imu_max_age_s``   -> ``imu_stale:<name>``
+          * stamp in the future, or not strictly newer than this sensor's
+            previous accepted stamp              -> ``imu_out_of_order:<name>``
+        A replayed or misplaced sample therefore never pollutes the fused
+        state; it only shrinks the stacked system (degradation, not
+        fabrication).
+        """
+        if not self.use_imu:
+            return []
+        now = None if timestamp_s is None else float(timestamp_s)
+        if imu_measurements is None:
+            notes.append("imu_packets_absent")
+            return [{"name": e["name"], "gyro": None, "gate": None,
+                     "gyro_used": False, "accel_used": False, "age_s": None,
+                     "excluded": "no_packet"} for e in self._imus]
+        for key in sorted(set(imu_measurements) - set(self._imu_by_name)):
+            notes.append(f"imu_unknown_packet:{key}")
+        out: List[Dict[str, Any]] = []
+        for entry in self._imus:
+            name = entry["name"]
+            diag: Dict[str, Any] = {"name": name, "gyro": None, "gate": None,
+                                    "gyro_used": False, "accel_used": False,
+                                    "age_s": None, "excluded": None}
+            item = imu_measurements.get(name)
+            if not isinstance(item, dict):
+                diag["excluded"] = "missing"
+                notes.append(f"imu_missing:{name}")
+                out.append(diag)
+                continue
+            try:
+                gyro = _vec3(item.get("gyro_sensor_rad_s"), f"{name}.gyro")
+                accel = _vec3(item.get("accel_sensor_m_s2"), f"{name}.accel")
+            except ValueError:
+                diag["excluded"] = "invalid"
+                notes.append(f"imu_invalid:{name}")
+                out.append(diag)
+                continue
+            ts = item.get("timestamp_s")
+            try:
+                ts = float(ts)
+            except (TypeError, ValueError):
+                ts = None
+            if ts is None or not np.isfinite(ts):
+                diag["excluded"] = "invalid"
+                notes.append(f"imu_invalid:{name}")
+                out.append(diag)
+                continue
+            if now is not None:
+                age = now - ts
+                diag["age_s"] = float(age)
+                if age < -self.imu_future_tol_s:
+                    diag["excluded"] = "future_stamp"
+                    notes.append(f"imu_out_of_order:{name}:future_stamp")
+                    out.append(diag)
+                    continue
+                if age > self.imu_max_age_s:
+                    diag["excluded"] = "stale"
+                    notes.append(f"imu_stale:{name}:age={age:.3f}s")
+                    out.append(diag)
+                    continue
+            last = self._imu_last_t.get(name)
+            if last is not None and ts <= last:
+                diag["excluded"] = "out_of_order"
+                notes.append(f"imu_out_of_order:{name}:ts={ts:.6f}")
+                out.append(diag)
+                continue
+            self._imu_last_t[name] = ts
+            diag["gyro"] = gyro
+            diag["gyro_used"] = True
+            diag["gate"] = self._quasi_static_gate(accel, gyro)
+            diag["accel_used"] = diag["gate"] is not None
+            out.append(diag)
+        return out
+
+    def _gyro_jacobian(self, q: np.ndarray, name: str) -> np.ndarray:
+        """3xN map qdot -> angular velocity of IMU ``name``'s body, in ITS
+        sensor frame (mounting rotation x shared Pinocchio body Jacobian)."""
+        entry = self._imu_by_name[name]
         J_world = np.asarray(
-            self.kin.angular_jacobian(q, self._imu_body), dtype=float
+            self.kin.angular_jacobian(q, entry["body"]), dtype=float
         ).reshape(3, self._n)
-        R_w4 = self.kin.body_pose(q, self._imu_body)[:3, :3]
-        return self._R_ls.T @ R_w4.T @ J_world
+        R_wb = self.kin.body_pose(q, entry["body"])[:3, :3]
+        return entry["R_sb"].T @ R_wb.T @ J_world
 
     def _qdot_from_gyro(
-        self, q: np.ndarray, omega_s: np.ndarray, prior: np.ndarray, lam: float
+        self,
+        q: np.ndarray,
+        gyro_packets: Sequence[Dict[str, Any]],
+        prior: np.ndarray,
     ) -> np.ndarray:
-        """Damped least squares: A(q) qdot ~= omega_measured, pulled to prior."""
-        A = self._gyro_jacobian(q)
-        M = A.T @ A + lam * np.eye(self._n) + 1e-9 * np.eye(self._n)
-        rhs = A.T @ omega_s + lam * prior
-        x = np.linalg.solve(M, rhs)
+        """Rank-split least squares over ALL admitted gyro equations.
+
+        Row block i is ``R_sb_i^T R_wb_i^T J_omega_i(q) qdot = omega_i`` in
+        sensor frame i.  SVD ``A = U S Vt`` splits the joint-velocity space:
+        directions with singular value above the rank floor are solved from
+        the measurement ALONE (no ridge, no prior pull -- the stacked 4-sensor
+        system is full rank, so the true rates come back in one step), and
+        only the unobservable nullspace falls back to ``prior``.  A single
+        tip IMU has a rank-deficient stack (its rows cannot contrast the
+        parallel J1/J3/J4 axes); there the prior fills exactly the
+        unobservable contrasts and nothing else.
+        """
+        blocks = [self._gyro_jacobian(q, p["name"]) for p in gyro_packets]
+        omega = np.concatenate([p["gyro"] for p in gyro_packets])
+        A = blocks[0] if len(blocks) == 1 else np.vstack(blocks)
+        U, S, Vt = np.linalg.svd(A, full_matrices=True)
+        k = S.size
+        n = A.shape[1]
+        floor = max(float(S[0]) * 1e-6, 1e-12)
+        keep = S > floor
+        coeff = np.zeros(n)
+        coeff[:k][keep] = (U.T @ omega)[:k][keep] / S[keep]
+        prior_v = Vt.T @ prior  # coordinates of prior in the V basis
+        null = np.ones(n, dtype=bool)
+        null[:k] = ~keep
+        coeff[null] = prior_v[null]
+        x = Vt.T @ coeff
         return np.clip(x, -self.qdot_limit_rad_s, self.qdot_limit_rad_s)
 
-    def _specific_force_dir(self, q: np.ndarray) -> np.ndarray:
+    def _specific_force_dir(self, q: np.ndarray, name: str) -> np.ndarray:
         """Predicted accelerometer direction at rest (specific force = -g)."""
-        R_w4 = self.kin.body_pose(q, self._imu_body)[:3, :3]
-        v = self._R_ls.T @ (R_w4.T @ (-self._g))
+        entry = self._imu_by_name[name]
+        R_wb = self.kin.body_pose(q, entry["body"])[:3, :3]
+        v = entry["R_sb"].T @ (R_wb.T @ (-self._g))
         n = float(np.linalg.norm(v))
         return v / n if n > 1e-9 else v
 
-    def _gravity_gate(
+    def _quasi_static_gate(
         self, accel: Optional[np.ndarray], gyro: Optional[np.ndarray]
     ) -> Optional[np.ndarray]:
-        """Quasi-static gate: accel usable as gravity direction only then."""
+        """Per-sensor quasi-static gate: accel is a gravity direction only
+        when its norm matches g and this sensor's own gyro is slow."""
         if accel is None:
             return None
         g = float(np.linalg.norm(self._g))
         if abs(float(np.linalg.norm(accel)) - g) > self.accel_gate_frac * g:
             return None  # dynamic linear acceleration: do NOT treat as gravity
         if gyro is not None and float(np.linalg.norm(gyro)) > self.gyro_gate_rad_s:
-            return None  # moving too fast for a gravity-direction update
+            return None  # this sensor rotates too fast for a gravity update
         n = float(np.linalg.norm(accel))
         return accel / n if n > 1e-9 else None
 
@@ -540,13 +702,11 @@ class PoseEstimator:
         self,
         q: np.ndarray,
         fd: Optional[np.ndarray],
-        gyro: Optional[np.ndarray],
-        tracking: bool,
+        gyro_packets: Sequence[Dict[str, Any]],
     ) -> None:
-        if gyro is not None:
+        if gyro_packets:
             prior = fd if fd is not None else self._qdot
-            lam = self.qdot_ridge_tracked if tracking else self.qdot_ridge_predicted
-            self._qdot = self._qdot_from_gyro(q, gyro, prior, lam)
+            self._qdot = self._qdot_from_gyro(q, gyro_packets, prior)
             return
         if fd is not None:
             a = self.qdot_lowpass_alpha
@@ -557,11 +717,14 @@ class PoseEstimator:
             )
 
     def _propagate(
-        self, dt: Optional[float], gyro: Optional[np.ndarray], notes: List[str]
+        self,
+        dt: Optional[float],
+        gyro_packets: Sequence[Dict[str, Any]],
+        notes: List[str],
     ) -> None:
-        if gyro is not None:
+        if gyro_packets:
             self._qdot = self._qdot_from_gyro(
-                self._q, gyro, self._qdot, self.qdot_ridge_predicted
+                self._q, gyro_packets, self._qdot
             )
         if dt is not None:
             q_new = self._q + self._qdot * dt
@@ -592,7 +755,7 @@ class PoseEstimator:
         notes: List[str],
         n_used: int,
         dt: Optional[float],
-        gate: Optional[np.ndarray],
+        imu_packets: Sequence[Dict[str, Any]],
         obs_rank: Optional[int],
         obs_sv_min: Optional[float],
     ) -> Dict[str, Any]:
@@ -609,7 +772,18 @@ class PoseEstimator:
             "obs_sv_min_px_per_rad": obs_sv_min,
             "extrinsic_source": self._extr_source,
             "pnp_rmse_px": self._pnp_rmse,
-            "gravity_gate": None if gate is None else True,
+            "gravity_gate": (any(p["accel_used"] for p in imu_packets)
+                             if self.use_imu else None),
+            "imu_sensors": {
+                p["name"]: {
+                    "gyro_used": bool(p["gyro_used"]),
+                    "accel_gated_in": bool(p["accel_used"]),
+                    "age_s": (None if p["age_s"] is None else float(p["age_s"])),
+                    "excluded": p["excluded"],
+                }
+                for p in imu_packets
+            },
+            "n_imu_gyro_used": int(sum(1 for p in imu_packets if p["gyro_used"])),
             "dt_s": dt,
             "imu_active": bool(self.use_imu),
             "notes": notes,

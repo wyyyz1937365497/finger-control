@@ -66,17 +66,77 @@ class SceneContract(unittest.TestCase):
                 self.kinematics.tcp_jacobian(q), position_jacobian[:, velocity_columns], atol=1e-7
             )
 
-    def test_stationary_imu_keeps_gravity_and_uses_mounting_frame(self):
-        for q in ([0., 0., 0., 0.], [.1, -.1, .1, -.1]):
+    def sensor_slice(self, data, sensor_name):
+        sid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, sensor_name)
+        self.assertGreaterEqual(sid, 0, f"Missing sensor {sensor_name}")
+        adr = int(self.model.sensor_adr[sid])
+        dim = int(self.model.sensor_dim[sid])
+        return data.sensordata[adr:adr + dim]
+
+    def imu_site_rotation(self, data, site_name):
+        sid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, site_name)
+        self.assertGreaterEqual(sid, 0, f"Missing site {site_name}")
+        return data.site_xmat[sid].reshape(3, 3)
+
+    def test_stationary_imus_measure_specific_force_in_mount_frames(self):
+        # Four IMUs (one per joint's downstream link, no base IMU). At rest the
+        # accelerometer reads specific force -g expressed in each mounting
+        # frame, so a wrong site pose/body binding breaks this immediately;
+        # gyro stays exactly zero while qvel = 0.
+        for m in self.manifest["imus"]:
+            body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, m["body"])
+            self.assertGreaterEqual(body_id, 0, f"Missing body {m['body']}")
+            site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, m["site_name"])
+            self.assertGreaterEqual(site_id, 0, f"Missing site {m['site_name']}")
+            self.assertEqual(int(self.model.site_bodyid[site_id]), body_id,
+                             f"{m['name']} site must be bound to {m['body']}")
+        neg_g = -np.asarray(self.model.opt.gravity, dtype=float)
+        for q in ([0., 0., 0., 0.], [.1, -.1, .1, -.1], [.3, .15, -.25, .2]):
             data = self.set_pose(self.model, q)
-            site = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "tip_imu")
-            rotation = data.site_xmat[site].reshape(3, 3)
-            aid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tip_accel")
-            gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "tip_gyro")
-            actual = data.sensordata[self.model.sensor_adr[aid]:self.model.sensor_adr[aid] + 3]
-            gyro = data.sensordata[self.model.sensor_adr[gid]:self.model.sensor_adr[gid] + 3]
-            np.testing.assert_allclose(actual, rotation.T @ -self.model.opt.gravity, atol=1e-5)
-            np.testing.assert_allclose(gyro, 0., atol=1e-8)
+            for m in self.manifest["imus"]:
+                rotation = self.imu_site_rotation(data, m["site_name"])
+                accel = self.sensor_slice(data, m["sensor_names"]["accel"])
+                gyro = self.sensor_slice(data, m["sensor_names"]["gyro"])
+                np.testing.assert_allclose(accel, rotation.T @ neg_g, atol=1e-5,
+                                           err_msg=f"{m['name']} accel at q={q}")
+                np.testing.assert_allclose(gyro, 0., atol=1e-8,
+                                           err_msg=f"{m['name']} gyro at q={q}")
+
+    def test_single_joint_motion_leaves_upstream_imus_still_and_matches_pinocchio(self):
+        # Move exactly one joint (qvel = rate on that joint only). IMUs on
+        # links proximal to the driven joint must read exactly zero angular
+        # velocity (they are rigidly upstream); every downstream IMU rotates
+        # at the joint rate about the joint's world axis, so its sensor-frame
+        # gyro must equal the Pinocchio prediction
+        # R_ls^T R_wb^T J_w[:, j] qdot built from the URDF fixed sensor frames.
+        rate = 0.5
+        q = [.1, -.15, .2, -.1]
+        for j in range(4):
+            data = self.set_pose(self.model, q)
+            jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT,
+                                    self.manifest["joints"][j]["name"])
+            data.qvel[int(self.model.jnt_dofadr[jid])] = rate
+            mujoco.mj_forward(self.model, data)
+            for i, m in enumerate(self.manifest["imus"]):
+                gyro = self.sensor_slice(data, m["sensor_names"]["gyro"])
+                if i < j:  # imu_j{<j+1} sits on a link upstream of joint J{j+1}
+                    np.testing.assert_allclose(
+                        gyro, 0., atol=1e-9,
+                        err_msg=f"{m['name']} must not rotate when only "
+                                f"{self.manifest['joints'][j]['name']} moves")
+                    continue
+                R_ls = np.asarray(m["T_body_sensor"], dtype=float)[:3, :3]
+                R_wb = self.kinematics.body_pose(q, m["body"])[:3, :3]
+                jw = self.kinematics.angular_jacobian(q, m["body"])
+                predicted = R_ls.T @ (R_wb.T @ np.asarray(jw)[:, j]) * rate
+                np.testing.assert_allclose(
+                    gyro, predicted, atol=1e-7,
+                    err_msg=f"{m['name']} gyro disagrees with Pinocchio while "
+                            f"{self.manifest['joints'][j]['name']} moves")
+                np.testing.assert_allclose(
+                    np.linalg.norm(gyro), rate, atol=1e-7,
+                    err_msg=f"{m['name']} must sense the full joint rate about "
+                            f"the single driven axis")
 
     def test_zero_command_holds_still_through_physics_steps(self):
         data = self.set_pose(self.model, np.zeros(4))

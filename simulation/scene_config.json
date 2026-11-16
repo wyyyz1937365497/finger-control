@@ -36,16 +36,51 @@
     "up_world": [0, 0, 1],
     "distortion": [0, 0, 0, 0, 0]
   },
-  "imu": {
-    "site_name": "tip_imu",
-    "body": "link4",
-    "carrier": "Part__Feature011",
-    "position_carrier_mm": [-1.5, 30, -2.5],
-    "rotation_carrier_from_sensor": [[0, 0, -1], [1, 0, 0], [0, -1, 0]],
-    "gyro_noise_std_rad_s": 0.005,
-    "accel_noise_std_m_s2": 0.03,
-    "note": "Proposed back-side mounting frame, not a measured real MPU6500 mounting transform."
-  },
+  "imus": [
+    {
+      "name": "imu_j1",
+      "joint": "J1",
+      "body": "link1",
+      "site_name": "imu_j1",
+      "T_body_sensor": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+      "gyro_noise_std_rad_s": 0.005,
+      "accel_noise_std_m_s2": 0.03,
+      "note": "SIMULATION ASSUMPTION, NOT MEASURED: sensor frame coincides with the link1 rigid-body frame (origin = J1 axis point, CAD-aligned axes at q=0). A real MPU6500 mount on link1 must be calibrated before use; nothing here is derivable from the esp32_hand circuit."
+    },
+    {
+      "name": "imu_j2",
+      "joint": "J2",
+      "body": "link2",
+      "site_name": "imu_j2",
+      "T_body_sensor": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+      "gyro_noise_std_rad_s": 0.005,
+      "accel_noise_std_m_s2": 0.03,
+      "note": "SIMULATION ASSUMPTION, NOT MEASURED: sensor frame coincides with the link2 rigid-body frame (origin = J2 axis point, CAD-aligned axes at q=0). A real MPU6500 mount on link2 must be calibrated before use; nothing here is derivable from the esp32_hand circuit."
+    },
+    {
+      "name": "imu_j3",
+      "joint": "J3",
+      "body": "link3",
+      "site_name": "imu_j3",
+      "T_body_sensor": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+      "gyro_noise_std_rad_s": 0.005,
+      "accel_noise_std_m_s2": 0.03,
+      "note": "SIMULATION ASSUMPTION, NOT MEASURED: sensor frame coincides with the link3 rigid-body frame (origin = J3 axis point, CAD-aligned axes at q=0). A real MPU6500 mount on link3 must be calibrated before use; nothing here is derivable from the esp32_hand circuit."
+    },
+    {
+      "name": "imu_j4",
+      "joint": "J4",
+      "body": "link4",
+      "site_name": "imu_j4",
+      "carrier": "Part__Feature011",
+      "position_carrier_mm": [-1.5, 30, -2.5],
+      "rotation_carrier_from_sensor": [[0, 0, -1], [1, 0, 0], [0, -1, 0]],
+      "gyro_noise_std_rad_s": 0.005,
+      "accel_noise_std_m_s2": 0.03,
+      "note": "Carries the previous single tip_imu proposal unchanged (proposed back-side mounting frame on carrier Part__Feature011, not a measured real MPU6500 mounting transform and not derivable from the esp32_hand circuit)."
+    }
+  ],
+  "imus_note": "One IMU per joint on the joint's downstream link (no base IMU). imu_j1..imu_j3 sit at the link rigid-body frames as labeled simulation assumptions; imu_j4 keeps the former tip_imu carrier-relative proposal. All mounting poses are simulation assumptions pending physical calibration, NOT circuit-derived truth.",
   "reference_dynamics": {
     "gravity_m_s2": [0, 0, -9.81],
     "gravity_compensation": true,
@@ -79,5 +114,18 @@
     "min_excitation_deg": 0.3,
     "max_on_time_per_joint_s": 0.18,
     "note": "Micro-motion mount calibration: each joint individually runs +3, -3, -3, +3 pulses with declared polarity, settling after every pulse. The 12 ms pulse is an integer number of 2 ms steps; cumulative on-time and IMU excursion are bounded. Abort instead of increasing the motion budget on insufficient excitation."
+  },
+  "motor_identification": {
+    "stationary_s": 0.3,
+    "pulse_s": 0.012,
+    "pulse_count": 3,
+    "settle_s": 0.12,
+    "max_excursion_deg": 1.5,
+    "min_excitation_deg": 0.3,
+    "max_on_time_per_channel_s": 0.10,
+    "required_good_frames": 3,
+    "max_fit_rmse_px": 0.25,
+    "min_candidate_margin_px": 0.06,
+    "note": "Motor-mapping discovery probes each RAW electrical channel independently with +3 short pulses then -3 return pulses, settling after every pulse; thresholds gate the pixel-evidence hypothesis selection (calibrated on real renders, incl. seed7 camera+mount errors). Observation ages follow pulse_control.max_observation_age_s plus a strict 20 ms gyro age. The session never sees plant wiring truth."
   }
 }

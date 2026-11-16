@@ -1110,47 +1110,180 @@
       }
     }
   ],
-  "imu": {
-    "site_name": "tip_imu",
-    "body": "link4",
-    "carrier": "Part__Feature011",
-    "gyro_sensor": "tip_gyro",
-    "accel_sensor": "tip_accel",
-    "T_link4_sensor": [
-      [
-        -0.099076804261,
-        0.11759271982,
-        -0.988107149606,
-        -0.022440465320401
+  "imus": [
+    {
+      "name": "imu_j1",
+      "joint": "J1",
+      "body": "link1",
+      "site_name": "imu_j1",
+      "sensor_names": {
+        "gyro": "imu_j1_gyro",
+        "accel": "imu_j1_accel"
+      },
+      "T_body_sensor": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
       ],
-      [
-        0.470030758857,
-        -0.86970186338,
-        -0.150631187214,
-        0.008914044362979979
-      ],
-      [
-        -0.877071760226,
-        -0.479364810012,
-        0.030895085951,
-        -0.026892663112783495
-      ],
-      [
-        0.0,
-        0.0,
-        0.0,
-        1.0
-      ]
-    ],
-    "T_units": "m; sensor frame per scene_config rotation_carrier_from_sensor",
-    "noise": {
-      "gyro_std_rad_s": 0.005,
-      "accel_std_m_s2": 0.03,
-      "seed": 20261026,
-      "note": "run.py adds seeded Gaussian noise to ideal MuJoCo sensordata; these values describe software measurement noise, not identified MPU6500 bias, drift, or temperature effects"
+      "gyro_noise_std_rad_s": 0.005,
+      "accel_noise_std_m_s2": 0.03,
+      "noise_seed": 20261026,
+      "carrier": null,
+      "mounting_provenance": "assumed_body_frame",
+      "note": "SIMULATION ASSUMPTION, NOT MEASURED: sensor frame coincides with the link1 rigid-body frame (origin = J1 axis point, CAD-aligned axes at q=0). A real MPU6500 mount on link1 must be calibrated before use; nothing here is derivable from the esp32_hand circuit.",
+      "T_units": "m; body<-sensor, matching scene_config mounting spec"
     },
-    "note": "Proposed back-side mounting frame, not a measured real MPU6500 mounting transform."
-  },
+    {
+      "name": "imu_j2",
+      "joint": "J2",
+      "body": "link2",
+      "site_name": "imu_j2",
+      "sensor_names": {
+        "gyro": "imu_j2_gyro",
+        "accel": "imu_j2_accel"
+      },
+      "T_body_sensor": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "gyro_noise_std_rad_s": 0.005,
+      "accel_noise_std_m_s2": 0.03,
+      "noise_seed": 20261026,
+      "carrier": null,
+      "mounting_provenance": "assumed_body_frame",
+      "note": "SIMULATION ASSUMPTION, NOT MEASURED: sensor frame coincides with the link2 rigid-body frame (origin = J2 axis point, CAD-aligned axes at q=0). A real MPU6500 mount on link2 must be calibrated before use; nothing here is derivable from the esp32_hand circuit.",
+      "T_units": "m; body<-sensor, matching scene_config mounting spec"
+    },
+    {
+      "name": "imu_j3",
+      "joint": "J3",
+      "body": "link3",
+      "site_name": "imu_j3",
+      "sensor_names": {
+        "gyro": "imu_j3_gyro",
+        "accel": "imu_j3_accel"
+      },
+      "T_body_sensor": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "gyro_noise_std_rad_s": 0.005,
+      "accel_noise_std_m_s2": 0.03,
+      "noise_seed": 20261026,
+      "carrier": null,
+      "mounting_provenance": "assumed_body_frame",
+      "note": "SIMULATION ASSUMPTION, NOT MEASURED: sensor frame coincides with the link3 rigid-body frame (origin = J3 axis point, CAD-aligned axes at q=0). A real MPU6500 mount on link3 must be calibrated before use; nothing here is derivable from the esp32_hand circuit.",
+      "T_units": "m; body<-sensor, matching scene_config mounting spec"
+    },
+    {
+      "name": "imu_j4",
+      "joint": "J4",
+      "body": "link4",
+      "site_name": "imu_j4",
+      "sensor_names": {
+        "gyro": "imu_j4_gyro",
+        "accel": "imu_j4_accel"
+      },
+      "T_body_sensor": [
+        [
+          -0.099076804261,
+          0.11759271982,
+          -0.988107149606,
+          -0.022440465320401
+        ],
+        [
+          0.470030758857,
+          -0.86970186338,
+          -0.150631187214,
+          0.008914044362979979
+        ],
+        [
+          -0.877071760226,
+          -0.479364810012,
+          0.030895085951,
+          -0.026892663112783495
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "gyro_noise_std_rad_s": 0.005,
+      "accel_noise_std_m_s2": 0.03,
+      "noise_seed": 20261026,
+      "carrier": "Part__Feature011",
+      "mounting_provenance": "carrier_relative_proposal",
+      "note": "Carries the previous single tip_imu proposal unchanged (proposed back-side mounting frame on carrier Part__Feature011, not a measured real MPU6500 mounting transform and not derivable from the esp32_hand circuit).",
+      "T_units": "m; body<-sensor, matching scene_config mounting spec"
+    }
+  ],
   "tcp": {
     "site_name": "tip_tcp",
     "T_link4_tcp": [
@@ -1229,7 +1362,10 @@
     ],
     "fixed_frames": [
       "tip_tcp",
-      "tip_imu",
+      "imu_j1",
+      "imu_j2",
+      "imu_j3",
+      "imu_j4",
       "marker_0",
       "marker_1",
       "marker_2",
@@ -1279,13 +1415,14 @@
     "geometry_sha256": "08da851885ce8c7f23e88a6f6350e894a20cec7a77a4ed25f42807f1f1fc2dcd",
     "geometry_file": "analysis/step_geometry.json",
     "kinematics_file": "analysis/hand_dh.json",
-    "scene_config_sha256": "25b89ba0e9b9d3bf2e81e9d4bd18badaa99b31f381894aa6cd7f56c51571c6da"
+    "scene_config_sha256": "0cfb9be826e0064c03bf36eca8bf755f4f26ab555e642bc7517417e61a99e50d"
   },
   "assumptions": [
     "Base calibration board (ID0) and the four marker tabs are non-CAD added fixtures (proposed mounting); they are visual-only with collision disabled and must be clamped or bonded on the physical part without covering joint rotation zones or screws.",
     "Marker tab faces chosen from CAD planar faces (face_index recorded per marker); outward normals re-resolved by a camera-facing check because the recorded FreeCAD Surface.Axis sign ignores Face.Orientation (flips recorded in carrier_face).",
     "link1 carrier face area 324.9 mm^2 is only slightly above the 17.5 mm board footprint (306.25 mm^2): expect slight overhang; rigid clamp-plate mounting is the recommended physical mounting for IDs 1-4.",
     "Reference dynamics are UNIDENTIFIED (mass = volume x 1000 kg/m^3 plastic placeholder, bbox box inertia, motor drive torque 0.03 Nm with gear as the physical motor direction sign, joint damping 0.1): suitable for kinematics/perception development only, not sim2real transfer.",
+    "IMU mounts are SIMULATION ASSUMPTIONS, not measured MPU6500 transforms and not circuit-derivable truth: imu_j4 keeps the former single tip_imu back-side proposal (carrier Part__Feature011), while imu_j1..imu_j3 coincide with the link rigid-body frames (joint axis points). All four mounts must be physically calibrated before sim2real use.",
     "Joint ranges are software exploration bounds around the CAD pose, not mechanical limits.",
     "Collision uses one bbox box per body with adjacent-pair exclusion; not exact geometry.",
     "gravity stays [0,0,-9.81]; gravcomp=1 provides the numerical reference compensation.",

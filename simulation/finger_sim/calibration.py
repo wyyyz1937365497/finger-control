@@ -11,8 +11,8 @@ stage agreed in the calibration contract:
     visual geoms); the manifest stays nominal.  The returned dict is
     EVALUATION TRUTH and must never reach the estimator or the optimizer.
   * ``CalibrationSession``: bounded single-joint micro-motion data collection.
-    It sees only pixels, raw sensor-frame gyro and absolute ``data.time``
-    stamps -- never MjData/qpos/qvel or true extrinsics.  Motion is issued as
+    It sees only pixels, the ``imu_j4`` tip gyro packet and absolute
+    ``data.time`` stamps -- never MjData/qpos/qvel or true extrinsics.  Motion is issued as
     one-directional pulse trains through the shared ``PulseScheduler``
     (one outstanding pulse, no queue).  Per joint it infers the sensor-frame
     rotation axis from the measured gyro cloud (mean/PCA), integrates the
@@ -60,6 +60,8 @@ __all__ = [
     "apply_marker_calibration",
     "apply_simulated_mount_errors",
     "calibrated_manifest",
+    "manifest_imus",
+    "tip_imu",
     "PROFILE_SCHEMA",
 ]
 
@@ -114,6 +116,56 @@ def _wxyz_to_R(quat_wxyz: Sequence[float]) -> np.ndarray:
 def _R_to_wxyz(R: np.ndarray) -> np.ndarray:
     x, y, z, w = Rotation.from_matrix(np.asarray(R, dtype=float)).as_quat()
     return np.array([w, x, y, z])
+
+
+# ---------------------------------------------------------------------------
+# manifest IMU accessors (the 4 per-joint 6-axis units; no scene fallback)
+# ---------------------------------------------------------------------------
+def manifest_imus(manifest: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Validate and index ``manifest["imus"]`` (imu_j1..imu_j4, J1..J4).
+
+    Returns ``{name: entry}`` with each entry carrying ``name``, ``joint``,
+    ``body``, ``site_name``, ``T_body_sensor`` (body<-sensor 4x4), flat
+    ``gyro_noise_std_rad_s`` / ``accel_noise_std_m_s2`` and MuJoCo
+    ``sensor_names`` {gyro, accel}.  Fails fast on any contract violation --
+    there is no single-IMU fallback.
+    """
+    imus = manifest.get("imus")
+    if not isinstance(imus, list) or len(imus) != 4:
+        raise ValueError("manifest is missing 'imus' as a 4-entry list "
+                         "(imu_j1..imu_j4); model/manifest contract violated")
+    by_name: Dict[str, Dict[str, Any]] = {}
+    for k, imu in enumerate(imus):
+        if not isinstance(imu, dict):
+            raise ValueError(f"manifest['imus'][{k}] must be an object")
+        for key in ("name", "body", "T_body_sensor", "gyro_noise_std_rad_s",
+                    "accel_noise_std_m_s2", "sensor_names"):
+            if key not in imu:
+                raise ValueError(f"manifest['imus'][{k}] is missing '{key}'; "
+                                 "model/manifest contract violated")
+        name = str(imu["name"])
+        if name in by_name:
+            raise ValueError(f"duplicate manifest imu name {name!r}")
+        T = _as_T(imu["T_body_sensor"], f"manifest['imus'][{k}].T_body_sensor")
+        if np.linalg.norm(T[:3, :3].T @ T[:3, :3] - np.eye(3)) > 1e-6:
+            raise ValueError(f"manifest['imus'][{k}] ({name}) T_body_sensor "
+                             "rotation is not orthonormal")
+        by_name[name] = imu
+    missing = [f"imu_j{i}" for i in range(1, 5) if f"imu_j{i}" not in by_name]
+    if missing:
+        raise ValueError(f"manifest['imus'] is missing entries: {missing}")
+    return by_name
+
+
+def tip_imu(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    """The ``imu_j4`` tip entry, selected EXPLICITLY by name.
+
+    The micro-motion calibration/motor-mapping safety logic (bias window,
+    excursion guard, PCA axis check) is tied to the tip sensor whose
+    ``T_body_sensor`` equals the historical link4 back-side mount; it must
+    never silently degrade to "whatever IMU is first".
+    """
+    return manifest_imus(manifest)["imu_j4"]
 
 
 # ---------------------------------------------------------------------------
@@ -305,8 +357,10 @@ class CalibrationSession:
     """Bounded micro-motion mount calibration driven only by pixels + gyro.
 
     The caller (runner) owns the physics loop: every physics step call
-    ``tick(data.time)`` and ``observe_imu(gyro_sensordata, data.time)``, feed
-    ``observe_image(bgr, data.time)`` on camera frames, and apply
+    ``tick(data.time)`` and ``observe_imu(imu_packets, data.time)`` (the
+    runner builds the per-IMU packet dict from noisy MuJoCo sensordata;
+    this session's safety logic consumes only the ``imu_j4`` tip packet),
+    feed ``observe_image(bgr, data.time)`` on camera frames, and apply
     ``session.scheduler.directions * reference_torque`` to the mapped
     actuators.  The session never sees MjData, qpos, or true extrinsics.
 
@@ -374,8 +428,8 @@ class CalibrationSession:
         self._pixel_sigma = float(cal.get("pixel_sigma_px", 1.0))
         self._fit_max_rmse_px = float(cal.get("fit_max_rmse_px", 2.5))
         self._fit_max_nfev = int(cal.get("fit_max_nfev", 400))
-        self._gyro_gate = max(6.0 * float(manifest["imu"].get("gyro_noise_std_rad_s", 0.005)),
-                              0.02)
+        self._gyro_gate = max(
+            6.0 * float(tip_imu(manifest)["gyro_noise_std_rad_s"]), 0.02)
 
         from .control import PulseCommand, PulseScheduler  # deferred: lands with pulse control
         self._PulseCommand = PulseCommand
@@ -419,14 +473,32 @@ class CalibrationSession:
     # ------------------------------------------------------------------ #
     # inputs
     # ------------------------------------------------------------------ #
-    def observe_imu(self, gyro_sensor_rad_s: Sequence[float], timestamp_s: float) -> None:
+    def observe_imu(self, imu_measurements: Dict[str, Dict[str, Any]],
+                    timestamp_s: Optional[float] = None) -> None:
+        """Consume the multi-IMU packet dict; safety path uses ONLY ``imu_j4``.
+
+        The tip packet is selected explicitly by name (its mount carries the
+        historical micro-motion logic; all stop/excursion budgets are
+        unchanged).  A missing tip packet simply records no sample -- if the
+        tip stream stays absent, the ``tick`` stale check fails the session,
+        exactly like a sensor dropout before.  A tip packet with a
+        non-finite vector or a regressed stamp FAILS the session: a wrong
+        packet must not poison the excursion guard.
+        """
         if self.done or self.failed_reason:
             return
-        w = np.asarray(gyro_sensor_rad_s, dtype=float).reshape(-1)
+        packet = (imu_measurements or {}).get("imu_j4")
+        if not isinstance(packet, dict):
+            return  # no tip sample this step; stale check in tick() guards
+        w = np.asarray(packet.get("gyro_sensor_rad_s"), dtype=float).reshape(-1)
         if w.size != 3 or not np.all(np.isfinite(w)):
             self._fail("invalid_gyro_packet")
             return
-        t = float(timestamp_s)
+        raw_t = packet.get("timestamp_s")
+        t = float(raw_t) if raw_t is not None else float(timestamp_s)
+        if not np.isfinite(t):
+            self._fail("invalid_gyro_packet")
+            return
         if self._gyro_t and t <= self._gyro_t[-1]:
             self._fail(f"nonmonotonic_imu:t={t:.6f}")
             return
@@ -678,8 +750,8 @@ class CalibrationSession:
         if self._kin is None:
             self._kin = Kinematics(self.manifest)
         q_ref = self._gyro_q
-        imu = self.manifest["imu"]
-        R_ls = np.asarray(imu["T_link4_sensor"], dtype=float).reshape(4, 4)[:3, :3]
+        imu = tip_imu(self.manifest)
+        R_ls = np.asarray(imu["T_body_sensor"], dtype=float).reshape(4, 4)[:3, :3]
         body = str(imu["body"])
         R_w4 = self._kin.body_pose(q_ref, body)[:3, :3]
         Jw = np.asarray(self._kin.angular_jacobian(q_ref, body), dtype=float).reshape(3, -1)

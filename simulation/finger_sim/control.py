@@ -112,9 +112,13 @@ class Observation:
 
 @dataclass
 class PulseCommand:
-    """One timed pulse: motor (0..3, manifest joint order), electrical
-    direction (+1/-1) and on-time in seconds.  Duration is energised time,
-    NOT a rotated angle.  Carries no position/velocity target."""
+    """One timed pulse in its owner's zero-based slot space (0..3).
+
+    Goal/mount-calibration schedulers use logical joint slots; motor
+    identification uses raw electrical channel slots. The routing boundary
+    makes that distinction explicit. Direction is electrical +1/-1 and
+    duration is energised seconds, NOT an angle or velocity target.
+    """
 
     command_id: int
     motor: int

@@ -1,0 +1,4 @@
+# CH343 USB-UART bridge on the ESP32-S3-DevKitC-1.
+# TAG+="uaccess" gives the active seat user an ACL, so `pio run -t upload`
+# works without adding the user to group uucp and without re-login.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", TAG+="uaccess", MODE="0660", GROUP="uucp"

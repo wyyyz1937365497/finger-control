@@ -6,13 +6,15 @@
   re-expressed per rigid body so q=0 reproduces the CAD export pose exactly),
 - ``finger.xml``  : MuJoCo MJCF, 5 rigid bodies, 4 revolute joints J1..J4,
   motor actuators (fixed reference drive torque, signed ctrl; no position or
-  velocity servo), gyro+accelerometer on
-  ``tip_imu``, fixed camera ``phone_oblique``, ArUco marker textures,
+  velocity servo), one gyro+accelerometer pair per joint on
+  ``imu_j1..imu_j4`` (each on its joint's downstream link), fixed camera
+  ``phone_oblique``, ArUco marker textures,
   gravcomp=1 reference gravity compensation (gravity stays [0,0,-9.81]),
 - ``finger.urdf`` : same kinematic structure for the shared Pinocchio runtime
-  (world -> base fixed joint carries world_from_cad),
+  (world -> base fixed joint carries world_from_cad; each IMU is a fixed
+  link ``imu_jN`` attached to ``linkN``),
 - ``markers/marker_*.png`` : real DICT_4X4_50 ArUco textures / printable boards,
-- ``manifest.json`` : shared contract (joints, bodies, camera, markers, imu,
+- ``manifest.json`` : shared contract (joints, bodies, camera, markers, imus,
   tcp, reference dynamics, source hashes, assumptions).
 
 All dynamics numbers are explicitly UNIDENTIFIED numerical reference values.
@@ -450,31 +452,50 @@ def build_model(output_dir=None) -> dict:
     })
     markers_manifest.sort(key=lambda m: m["id"])
 
-    # ---------------- IMU (MuJoCo site sensors only; no framequat/qpos feed)
-    imu = cfg["imu"]
-    T_car = np.array(leaves[imu["carrier"]]["placement_global_4x4"], dtype=float)
-    R_car, t_car = T_car[:3, :3], T_car[:3, 3]
-    p_sens_mm = t_car + R_car @ np.array(imu["position_carrier_mm"], dtype=float)
-    R_sens = R_car @ np.array(imu["rotation_carrier_from_sensor"], dtype=float)
-    T_link4_sensor = _mat(R_sens, (p_sens_mm - P[4]) * 1e-3)
-    imu_manifest = {
-        "site_name": imu["site_name"],
-        "body": imu["body"],
-        "carrier": imu["carrier"],
-        "gyro_sensor": "tip_gyro",
-        "accel_sensor": "tip_accel",
-        "T_link4_sensor": T_link4_sensor.tolist(),
-        "T_units": "m; sensor frame per scene_config rotation_carrier_from_sensor",
-        "noise": {
-            "gyro_std_rad_s": imu["gyro_noise_std_rad_s"],
-            "accel_std_m_s2": imu["accel_noise_std_m_s2"],
-            "seed": 20261026,
-            "note": ("run.py adds seeded Gaussian noise to ideal MuJoCo sensordata; "
-                     "these values describe software measurement noise, not identified "
-                     "MPU6500 bias, drift, or temperature effects"),
-        },
-        "note": imu["note"],
-    }
+    # ---------------- IMUs (one per joint, on the joint's downstream link;
+    # MuJoCo site sensors only; no framequat/qpos feed)
+    joint_by_body = {f"link{i}": jn for i, jn in enumerate(joint_names, start=1)}
+    imus_manifest = []
+    for i, imu in enumerate(cfg["imus"]):
+        name = str(imu["name"])
+        body = str(imu["body"])
+        joint = str(imu["joint"])
+        site_name = str(imu["site_name"])
+        if name != f"imu_j{i + 1}" or site_name != name:
+            raise ValueError(f"imus[{i}]: name/site_name must be imu_j{i + 1}, "
+                             f"got {name!r}/{site_name!r}")
+        if joint_by_body.get(body) != joint:
+            raise ValueError(f"imus[{i}] ({name}): body {body!r} is not the "
+                             f"downstream link of joint {joint!r}")
+        if body == "base":
+            raise ValueError(f"imus[{i}] ({name}): the base must not carry an IMU")
+        if "carrier" in imu:
+            T_car = np.array(leaves[imu["carrier"]]["placement_global_4x4"], dtype=float)
+            R_car, t_car = T_car[:3, :3], T_car[:3, 3]
+            p_sens_mm = t_car + R_car @ np.array(imu["position_carrier_mm"], dtype=float)
+            R_sens = R_car @ np.array(imu["rotation_carrier_from_sensor"], dtype=float)
+            T_body_sensor = _mat(R_sens, (p_sens_mm - P[body_names.index(body)]) * 1e-3)
+            provenance = "carrier_relative_proposal"
+            carrier = imu["carrier"]
+        else:
+            T_body_sensor = np.array(imu["T_body_sensor"], dtype=float).reshape(4, 4)
+            provenance = "assumed_body_frame"
+            carrier = None
+        imus_manifest.append({
+            "name": name,
+            "joint": joint,
+            "body": body,
+            "site_name": site_name,
+            "sensor_names": {"gyro": f"{name}_gyro", "accel": f"{name}_accel"},
+            "T_body_sensor": T_body_sensor.tolist(),
+            "gyro_noise_std_rad_s": float(imu["gyro_noise_std_rad_s"]),
+            "accel_noise_std_m_s2": float(imu["accel_noise_std_m_s2"]),
+            "noise_seed": 20261026,
+            "carrier": carrier,
+            "mounting_provenance": provenance,
+            "note": imu["note"],
+            "T_units": "m; body<-sensor, matching scene_config mounting spec",
+        })
 
     # link4 has CAD-aligned rest axes, not the rotated DH frame4 axes.
     R_tool = np.array(dh["toolframe"]["world_pose_at_q0"], dtype=float)[:3, :3]
@@ -492,10 +513,10 @@ def build_model(output_dir=None) -> dict:
     mjcf_path = out_dir / "finger.xml"
     urdf_path = out_dir / "finger.urdf"
     _write_mjcf(mjcf_path, cfg, T_world_cad, bodies_manifest, body_geom,
-                mesh_files, joints_manifest, ranges_rad, ref, imu_manifest,
+                mesh_files, joints_manifest, ranges_rad, ref, imus_manifest,
                 tcp_manifest, markers_manifest, camera_manifest)
     _write_urdf(urdf_path, T_world_cad, bodies_manifest, body_geom, mesh_files,
-                joints_manifest, ranges_rad, ref, imu_manifest, tcp_manifest,
+                joints_manifest, ranges_rad, ref, imus_manifest, tcp_manifest,
                 markers_manifest)
 
     manifest = {
@@ -517,7 +538,7 @@ def build_model(output_dir=None) -> dict:
         "marker_dictionary": dict_name,
         "camera": camera_manifest,
         "markers": markers_manifest,
-        "imu": imu_manifest,
+        "imus": imus_manifest,
         "tcp": tcp_manifest,
         "reference_dynamics": {
             **ref,
@@ -534,7 +555,8 @@ def build_model(output_dir=None) -> dict:
             "fixed_joints": ["world_to_base"],
             "actuated_joint_order": joint_names,
             "body_frames": body_names,
-            "fixed_frames": (["tip_tcp", "tip_imu"]
+            "fixed_frames": (["tip_tcp"]
+                             + [m["site_name"] for m in imus_manifest]
                              + [f"marker_{m['id']}" for m in markers_manifest]),
             "note": ("Runtime FK/frames/Jacobians: pinocchio on the generated URDF. "
                      "hand_dh.json DH rows are an offline CAD-analysis reference only, "
@@ -580,6 +602,11 @@ def build_model(output_dir=None) -> dict:
             "bbox box inertia, motor drive torque 0.03 Nm with gear as the physical motor "
             "direction sign, joint damping 0.1): suitable for kinematics/perception "
             "development only, not sim2real transfer.",
+            "IMU mounts are SIMULATION ASSUMPTIONS, not measured MPU6500 transforms and not "
+            "circuit-derivable truth: imu_j4 keeps the former single tip_imu back-side proposal "
+            "(carrier Part__Feature011), while imu_j1..imu_j3 coincide with the link rigid-body "
+            "frames (joint axis points). All four mounts must be physically calibrated before "
+            "sim2real use.",
             "Joint ranges are software exploration bounds around the CAD pose, not mechanical limits.",
             "Collision uses one bbox box per body with adjacent-pair exclusion; not exact geometry.",
             "gravity stays [0,0,-9.81]; gravcomp=1 provides the numerical reference compensation.",
@@ -594,10 +621,11 @@ def build_model(output_dir=None) -> dict:
 # ---------------------------------------------------------------- MJCF writer
 
 def _write_mjcf(path, cfg, T_world_cad, bodies, body_geom, mesh_files,
-                joints, ranges_rad, ref, imu, tcp, markers, camera):
+                joints, ranges_rad, ref, imus, tcp, markers, camera):
     t_wc = T_world_cad[:3, 3]
     q_base = _mat2quat(T_world_cad[:3, :3])
     joint_names = cfg["joint_names"]
+    imu_by_body = {m["body"]: m for m in imus}
 
     root = ET.Element("mujoco", model="finger_4dof_real_cad")
     root.append(ET.Comment(" Kinematics identical to finger.urdf (Pinocchio runtime). "
@@ -717,8 +745,10 @@ def _write_mjcf(path, cfg, T_world_cad, bodies, body_geom, mesh_files,
             ET.SubElement(bel, "site", {"class": "framesite"}, name=tcp["site_name"],
                           type="sphere", pos=_vecstr(Tt[:3, 3]),
                           quat=_vecstr(_mat2quat(Tt[:3, :3])))
-            Ts = np.array(imu["T_link4_sensor"])
-            ET.SubElement(bel, "site", {"class": "framesite"}, name=imu["site_name"],
+        if bname in imu_by_body:
+            m = imu_by_body[bname]
+            Ts = np.array(m["T_body_sensor"])
+            ET.SubElement(bel, "site", {"class": "framesite"}, name=m["site_name"],
                           type="box", size="0.006 0.004 0.001", pos=_vecstr(Ts[:3, 3]),
                           quat=_vecstr(_mat2quat(Ts[:3, :3])), rgba="0.1 0.3 0.9 0.6")
         add_marker_geoms(bel, markers[i])
@@ -743,8 +773,10 @@ def _write_mjcf(path, cfg, T_world_cad, bodies, body_geom, mesh_files,
                       ctrlrange=f"-{_f(drive_torque[i])} {_f(drive_torque[i])}")
 
     sen = ET.SubElement(root, "sensor")
-    ET.SubElement(sen, "gyro", name=imu["gyro_sensor"], site=imu["site_name"])
-    ET.SubElement(sen, "accelerometer", name=imu["accel_sensor"], site=imu["site_name"])
+    for m in imus:
+        ET.SubElement(sen, "gyro", name=m["sensor_names"]["gyro"], site=m["site_name"])
+        ET.SubElement(sen, "accelerometer", name=m["sensor_names"]["accel"],
+                      site=m["site_name"])
 
     ET.indent(root, space="  ")
     ET.ElementTree(root).write(path, encoding="unicode")
@@ -755,7 +787,7 @@ def _write_mjcf(path, cfg, T_world_cad, bodies, body_geom, mesh_files,
 # ---------------------------------------------------------------- URDF writer
 
 def _write_urdf(path, T_world_cad, bodies, body_geom, mesh_files,
-                joints, ranges_rad, ref, imu, tcp, markers):
+                joints, ranges_rad, ref, imus, tcp, markers):
     R_wc = T_world_cad[:3, :3]
     t_wc = T_world_cad[:3, 3]
     rpy_wc = _mat2rpy(R_wc)
@@ -864,8 +896,9 @@ def _write_urdf(path, T_world_cad, bodies, body_geom, mesh_files,
 
     add_fixed_frame("link4", tcp["site_name"], np.array(tcp["T_link4_tcp"]),
                     visual=(0.002, "0.9 0.1 0.1 1"))
-    add_fixed_frame("link4", imu["site_name"], np.array(imu["T_link4_sensor"]),
-                    visual=(0.004, "0.1 0.3 0.9 1"))
+    for m in imus:
+        add_fixed_frame(m["body"], m["site_name"], np.array(m["T_body_sensor"]),
+                        visual=(0.004, "0.1 0.3 0.9 1"))
     for m in markers:
         add_fixed_frame(m["body"], f"marker_{m['id']}", np.array(m["T_body_marker"]))
 
@@ -886,6 +919,8 @@ def main() -> None:
     print(f"meshes:        {len(manifest['mesh_files'])} STL files")
     print("markers:       " + ", ".join(
         f"ID{m['id']}:{m['body']}/{m['mounting']['type']}" for m in manifest["markers"]))
+    print("imus:          " + ", ".join(
+        f"{m['name']}:{m['body']}/{m['mounting_provenance']}" for m in manifest["imus"]))
     print(f"joints:        {', '.join(j['name'] for j in manifest['joints'])}")
 
 

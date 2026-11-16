@@ -1,226 +1,387 @@
-# 单指四电机控制
+# finger-control
 
-本地源码：`/home/wyyyz/WS/finger-control`，已初始化 Git。
-远程构建：`wyyyz@10.126.126.10:/home/wyyyz/WS/stm32-platformio/finger-control`。
-父目录中的 STM32 工程不变；仅复用它的 PlatformIO Python 环境和包缓存。
+单指四电机控制固件（ESP32-S3 + 2×TB6612），外加四自由度仿真、装配校准、电机接线辨识和相机采集工具。
 
-## 硬件与引脚
+## 1. 快速事实
 
-目标为 ESP32-S3-DevKitC-1 N16R8，16MB Flash、8MB OPI PSRAM。
-平台固定为 `espressif32@6.12.0`，Arduino core 2.0.17；纯逻辑测试使用 `native@1.2.1`。
-串口为 UART0 经独立 USB 串口桥，115200、8N1。
+| 项目 | 值 |
+|---|---|
+| 本地源码 | `/home/wyyyz/WS/finger-control` |
+| 远程构建 | `wyyyz@10.126.126.10:/home/wyyyz/WS/stm32-platformio/finger-control` |
+| 远程 PlatformIO | `/home/wyyyz/WS/stm32-platformio/.venv/bin/pio` |
+| 远程 PIO core | `PLATFORMIO_CORE_DIR=/home/wyyyz/WS/stm32-platformio/.platformio` |
+| 本机 PlatformIO | `~/.platformio/penv/bin/pio`（`~/.local/bin/pio`） |
+| 本机 esptool | `~/.platformio/penv/bin/esptool` |
+| 目标板 | ESP32-S3-DevKitC-1 N16R8，16MB flash，8MB OPI PSRAM |
+| 串口 | CH343 USB-UART，`/dev/ttyACM0`，115200 8N1 |
+| 固件框架 | `espressif32@6.12.0`，Arduino core 2.0.17 |
+| 纯逻辑测试 | `native@1.2.1` + Unity |
+| 固定主程序 | `src/main.cpp`：IMU＋电机；`esp32s3_n16r8` 常规参数，`imu_motor_calibration` 受限参数；相机是上位机可选输入 |
 
-| 电机编号 | 驱动通道 | PWM GPIO | IN1 GPIO | IN2 GPIO | STBY GPIO |
+本机只负责串口监视和 esptool 烧录；ESP32 固件在远程编译。本机不安装 ESP32 platform/framework/toolchain。
+
+## 2. 目录
+
+| 路径 | 内容 |
+|---|---|
+| `src/main.cpp` | 串口协议、状态机、电机动作调度 |
+| `src/imu_array.cpp/.h` | 硬件 I²C＋TCA CH0～CH3 采集任务，与电机定时分核 |
+| `src/tb6612_driver.cpp/.h` | TB6612 PWM/方向驱动 |
+| `src/mpu6050_test.cpp` | 单只 MPU6050 最小读取程序（独立环境） |
+| `src/soft4_mpu_test.cpp` | 四路 MPU 独立软件 I²C 读取，无 TCA、不控制电机 |
+| `include/soft_i2c.h` | 仅供备选直连诊断程序使用的开漏软件 I²C 实现 |
+| `simulation/finger_sim/host/calibrate_imu.py` | 实物短脉冲实验、IMU/电机映射与安装旋转标定 |
+| `src/tca4_mpu_test.cpp` | 旧接线的 TCA + 四路 MPU 诊断程序 |
+| `esp32_hand/` | 嘉立创EDA工程；当前仍是旧四路直连原理图，尚未更新为 TCA 接线 |
+| `include/config.h` | 引脚、占空比、IMU、串口参数 |
+| `include/protocol.h` | 串口命令解析 |
+| `include/motion_core.h` | 定时脉冲与停止锁存 |
+| `test/` | 5 个 native C++ 测试套件 |
+| `tools/fingerctl.py` | 远程构建、测试、fetch、flash、probe、monitor |
+| `tools/70-esp32-serial.rules` | CH343 串口 udev 规则 |
+| `simulation/` | Pixi 仿真、MuJoCo、Pinocchio、相机、标定、辨识 |
+| `artifacts/` | 本地固件产物；按环境分目录 |
+
+### 常见修改入口
+
+| 需求 | 文件 |
+|---|---|
+| 改引脚、方向、占空比、IMU 参数 | `include/config.h` |
+| 改串口命令语法/回复 | `include/protocol.h`、`src/main.cpp` |
+| 改 IMU 采集、通道、`WHO_AM_I` | `src/imu_array.cpp` |
+| 改 TB6612 驱动 | `src/tb6612_driver.cpp` |
+| 改构建/烧录/串口流程 | `tools/fingerctl.py`、`platformio.ini` |
+| 改仿真控制/校准/辨识 | `simulation/finger_sim/`、`simulation/scene_config.json` |
+| 改相机采集 | `simulation/finger_sim/jetson_camera.py`、`simulation/scripts/` |
+
+## 3. 硬件
+
+### 3.1 板型与串口
+
+| 环境 | Flash | PSRAM | 分区 |
+|---|---:|---:|---|
+| `esp32s3_n16r8`（默认） | 16MB | 8MB OPI | `default_16MB.csv` |
+| `esp32s3_n8r8` | 8MB | 8MB OPI | `default_8MB.csv` |
+
+两个环境代码和引脚相同，只改存储布局。GPIO19/20 用于电机 PWM，固件关闭原生 USB CDC；串口走 UART0 和外部 USB-UART 桥。
+
+### 3.2 电机引脚
+
+| 电机 | 驱动通道 | PWM | IN1 | IN2 | STBY |
 |---|---|---:|---:|---:|---:|
-| M1 | U3 / A | 21 | 14 | 15 | 42 |
-| M2 | U3 / B | 20 | 16 | 17 | 42 |
-| M3 | U4 / A | 19 | 4 | 5 | 41 |
-| M4 | U4 / B | 18 | 13 | 12 | 41 |
+| M1 | U3/A | 21 | 14 | 15 | 42 |
+| M2 | U3/B | 20 | 16 | 17 | 42 |
+| M3 | U4/A | 19 | 4 | 5 | 41 |
+| M4 | U4/B | 18 | 13 | 12 | 41 |
 
-这是**单根手指的四个电机**，占用两块 TB6612。编号暂不代表具体屈伸或横摆关节。
-GPIO19/20 已用于 PWM，不可同时连接原生 USB 数据线；固件关闭 USB CDC。
-WROOM-32 没有 GPIO41/42，本配置不可直接用于 WROOM-32。
+M1～M4 是电气通道编号，不代表屈伸/横摆关节。方向由 `include/config.h` 的 `INVERT_DIRECTION[4]` 控制。
 
-VM 接外置 5V，VCC 接 ESP32 的 3V3，所有模块共地。首次烧录、串口检查期间断开 VM，仅 USB 供电。
-同时接入 USB 和外置 5V 前，应确认开发板具备电源隔离，不能直接并联两路 5V 或向 USB 回灌。
-STBY 应有硬件下拉，确保复位和 ROM 下载阶段也保持禁用；新固件只能控制其运行之后的引脚状态。
+### 3.3 电机固件的 IMU 接线
 
-## 串口协议
+主固件固定使用硬件 I²C＋TCA9548A：上游 SDA=GPIO8、SCL=GPIO9、/RESET=GPIO10，TCA 地址 0x70。四块 IMU 分别接 CH0～CH3，通道号对应 `IMU 0..3` 和 `IMUALL c0..c3`。启动检测每通道的 0x68/0x69，接受 WHO=0x68/0x70/0x71。电机引脚保持不变；不能再把 IMU SDA 直接接 GPIO10。
 
-每条命令以 LF 换行结束，也接受 CRLF。区分大小写。
+`tca4_mpu_test` 仅保留为旧 TCA 模块的独立诊断程序，不是电机固件的采集后端。
+
+
+### 3.4 单只 MPU6050 测试（GPIO17/18）
+
+用于临时接线检查，独立环境 `mpu6050_test`：
+
+- SDA=GPIO17，SCL=GPIO18，地址 0x68，100kHz。
+- 同样使用硬件 I2C（Arduino `Wire`），只是换到 GPIO17/18。
+- 直接读寄存器 0x3B 起 14 字节：加速度、温度、角速度。
+- 配置：±4g、±500dps、DLPF 44Hz、100Hz 输出。
+- 每 200ms 打印一次：`a[...] m/s2 g[...] rad/s t=... C`。
+- 接受 `WHO_AM_I` 0x68/0x70/0x71；当前实物实测 **0x70**（MPU6500/MPU9250 兼容寄存器）。
+- GPIO17/18 在完整固件中是 M2 IN2 / M4 PWM；用这个测试时不要同时连接对应 TB6612 通道。
+
+### 3.5 旧 TCA9548A 接线诊断
+
+独立环境 `tca4_mpu_test`，用于检查 mux 和四路传感器：
+
+- SDA=GPIO8，SCL=GPIO9，100kHz；TCA9548A 默认 0x70；MPU6050 0x68。
+- GPIO10 先输出低脉冲复位 TCA，再切为输入，由模块板载 10kΩ 上拉释放；随后打印总线空闲数字电平。
+- 启动扫描 `0x70..0x77`，找到 TCA 后扫描 CH0～CH7 的 MPU `WHO_AM_I`；TCA 本身没有 `WHO_AM_I`。
+- 之后每 200ms 打印 CH0～CH3 的加速度/角速度/温度；缺失通道每 2s 重试。
+- TCA 正常工作时 `RESET` 必须为高；把 `RESET` 长期接地只会让 mux 停在复位态，不会响应 I2C。
+- A0/A1/A2 应接 GND（0x70）；悬空不是有效地址配置。
+- 用户实测：只有 ESP + TCA，VIN 为 3.3V、A0/A1/A2 均接地；RST 接地时总线为 3.3V，释放后降到约 0.1V。原因尚未确认，当前改为绕过 TCA，不能把该现象直接认定为未供电。
+
+```bash
+python3 tools/fingerctl.py remote-build --env tca4_mpu_test
+python3 tools/fingerctl.py fetch --env tca4_mpu_test --artifacts-dir artifacts/tca4_mpu_test
+python3 tools/fingerctl.py flash --port /dev/ttyACM0 --motor-power-off --artifacts-dir artifacts/tca4_mpu_test --baud 460800
+```
+
+### 3.5.1 硬件 I²C：TCA9548A 与 CH0～CH3 IMU 动态接入
+
+环境 **`tca9548a_test`**，只编译 `src/tca9548a_test.cpp`。使用 ESP32-S3 硬件 I²C（Arduino `Wire`），100kHz、事务超时 20ms；不包含软件 I²C 回退，不初始化电机。
+
+- TCA 上游 SDA→GPIO8、SCL→GPIO9、`/RESET`→GPIO10；3.3V 供电并共地，SDA/SCL 上拉到 3.3V。
+- `/RESET` 低有效，启动拉低 10µs，然后释放并启用上拉。TCA 测试/关闭通道失败时复位；找不到 TCA 时每 2s 复位重查。GPIO10 不能再接直连方案的 MPU SDA。
+- 每块 IMU 分别接对应 CH0～CH3 的 SD/SC；每通道只接一块。自动检测地址 0x68/0x69，接受 `WHO_AM_I` 0x68/0x70/0x71。
+- 启动分别打印 I²C 初始化前后、实际时钟、0x70～0x77 各地址应答；TCA 控制寄存器验证 0x00、8 个单通道、0x55、0xAA、0xFF，最后关闭全部通道。
+- IMU 配置 ±4g、±500dps、100Hz 输出，并回读配置寄存器确认。配置完成后等到下一采样轮再取首帧，避免启动时旧量程数据与尚未稳定的陀螺数据混杂。
+- 每路每秒打印 5 份真实加速度、角速度、温度及序号；加速度 m/s²、角速度 rad/s。WHO=0x70/0x71 使用对应温度换算，不沿用 MPU6050 温度常数。
+- 缺失通道每 2s 重查；接入后自动初始化，断开后显示失败并重新检测，不复用旧读数。每次只选中一个分支，访问后关闭全部通道。
+- 每秒输出 `STATUS hardware_i2c=1 mux=0x70 ready=1,1,1,1`；ready 顺序是 CH0～CH3。
+
+旧版本停在电压打印之后，精确停滞根因未定位，不能由此认定硬件 I²C 不可用。本版移除 SDA/SCL 上的 ADC 测压、明确初始化/扫描日志，已实机通过硬件 I²C 初始化、TCA 回读和四路 IMU 连续读取。
+
+```bash
+python3 tools/fingerctl.py remote-build --env tca9548a_test
+python3 tools/fingerctl.py fetch --env tca9548a_test --artifacts-dir artifacts/tca9548a_test
+python3 tools/fingerctl.py flash --port /dev/ttyACM0 --motor-power-off --artifacts-dir artifacts/tca9548a_test --baud 460800
+python3 tools/fingerctl.py monitor --port /dev/ttyACM0
+```
+
+该环境没有电机协议，`fingerctl.py probe` 不适用。
+
+实机验证：远程编译并烧录，四镜像哈希校验通过；前台 Python 采集 8s，CH0～CH3 全部配置验证成功，地址均为 0x68、WHO 均为 0x70。分别记录 38/38/38/37 帧，序号持续递增；未出现采样失败，修正后的首帧已包含正常温度和陀螺读数。记录在 `artifacts/tca9548a_test/hardware-live.log`、`hardware-summary.json`。这是通信和读数验证，不代表零偏或测量精度已经标定。
+
+TCA 没有寄存器指针：读回控制值直接 `addr+R`，不能先写 0x00。IMU 则需要寄存器地址与 repeated START，两者不能混用。TCA 自身地址应答也不能当作下游 IMU。
+
+此独立诊断环境没有电机协议和 `IMUALL` 格式。正式运行使用固定的 `src/main.cpp`，其 TCA 接线与本节相同。
+
+### 3.6 备选接线：四路独立软件 I²C
+
+使用环境 **`soft4_mpu_test`**，仅编译 `src/soft4_mpu_test.cpp`。四条总线分别由 GPIO 开漏输出模拟，不使用 `Wire`、硬件 I²C 或 TCA；同址 MPU 不共用 SDA/SCL。
+
+原理图 `esp32_hand/sch/Schematic1/P1.esch2` 已按此方案修改并保存：移除 TCA U5，保留 MPU 位号 U6～U9，标清八个 GPIO、供电和 AD0；原理图网表已核对，电机线路未改。PCB 未更新。当前接线预览：`artifacts/soft4_mpu_test/wiring.png`。
+
+| 固件通道 | 原理图传感器 | ESP SDA | ESP SCL | MPU 地址 |
+|---|---|---:|---:|---:|
+| MPU0 | U6 | GPIO8 | GPIO9 | 0x68 |
+| MPU1 | U7 | GPIO6 | GPIO7 | 0x68 |
+| MPU2 | U8 | GPIO10 | GPIO11 | 0x68 |
+| MPU3 | U9 | GPIO1 | GPIO2 | 0x68 |
+
+- 完全断开 TCA，包括旧 GPIO10→RST 连接；GPIO10 现在是 MPU2 SDA。
+- 四个 MPU 均接 3.3V、共地，AD0 接 GND；INT 不接。
+- 每条 SDA/SCL 均需上拉到 **3.3V**，模块已有上拉可沿用；否则各加 4.7kΩ。不能上拉到 5V。
+- 所选 GPIO 不与本仓库电机引脚重叠；本测试程序不初始化电机。
+- I²C 半周期延时 5µs，加上 GPIO 调用开销后速率低于 100kHz；支持等待 SCL 释放，单次等待上限 1ms。
+- 每路独立读取 `WHO_AM_I`，接受 0x68/0x70/0x71，复位并配置 ±4g、±500dps、100Hz 传感器输出。
+- 目标每 20ms 轮询采样；默认每秒推送 20 行 `IMUALL`，含四路 SI 加速度、角速度、序号和各自的 ESP 采集完成时间戳。四路顺序读取，不是硬件同步采样；实际速率受软件 I²C 和串口耗时影响。
+- `STREAM <0..20>` 设置推流频率，0 停止推流；`IMUALL` 单次查询。读失败、未初始化或采样超过 100ms 的通道输出 `cN=none`，不复用旧值。
+- 缺失/故障通道每 2s 重新初始化；输出 `NACK`、`SDA_LOW` 或 `SCL_TIMEOUT`，其他总线继续读取。
+- 这是备选独立诊断接法，不是当前主固件接法。主固件和 `imu_motor_calibration` 均使用 3.3 的硬件 I²C＋TCA。
+
+```bash
+python3 tools/fingerctl.py remote-build --env soft4_mpu_test
+python3 tools/fingerctl.py fetch --env soft4_mpu_test --artifacts-dir artifacts/soft4_mpu_test
+python3 tools/fingerctl.py flash --port /dev/ttyACM0 --motor-power-off --artifacts-dir artifacts/soft4_mpu_test --baud 460800
+python3 tools/fingerctl.py monitor --port /dev/ttyACM0
+```
+
+串口 115200；启动打印 `MPU0..3 WHO_AM_I=...` 和 `ready`，之后输出机器可解析的 `IMUALL`。当前四路上位机入口见 6.1.1。本环境不提供电机命令或 STOP/HELP/STATUS，不能用 `fingerctl.py probe` 验证。
+
+### 3.7 电源
+
+- VM 接外置 5V，VCC 接 ESP32 3V3，所有模块共地。
+- STBY 应有硬件下拉，复位/下载期间保持禁用。
+- 首次烧录和串口检查断开 VM，仅 USB 供电。
+
+## 4. 固件
+
+### 4.1 环境
+
+| 环境 | 用途 |
+|---|---|
+| `esp32s3_n16r8` | 默认完整固件，N16R8 |
+| `esp32s3_n8r8` | 完整固件，N8R8 |
+| `mpu6050_test` | 单只 MPU6050 读取 GPIO17/18；只编译 `src/mpu6050_test.cpp` |
+| `tca4_mpu_test` | 旧 TCA 接线诊断；只编译 `src/tca4_mpu_test.cpp` |
+| `soft4_mpu_test` | 备选四路软件 I²C 直连诊断；只编译 `src/soft4_mpu_test.cpp`，不能与 TCA 接线混用 |
+| `tca9548a_test` | 硬件 I²C TCA + CH0～CH3 动态 IMU 检测；SDA=8、SCL=9、/RESET=10，不碰电机引脚 |
+| `imu_motor_calibration` | 同一主程序的受限参数：硬件 I²C＋TCA＋电机，占空比 90/255，单次 MOVE 上限 120ms |
+| `native` | 纯 C++ 逻辑测试 |
+
+四个独立诊断文件分别受对应的 `*_TEST_BUILD` 宏保护；完整固件将它们编译为空文件。所有正式运行及受限电机实验始终使用 `src/main.cpp`，不另建主程序。
+
+### 4.2 串口协议
+
+命令以 LF 或 CRLF 结尾，区分大小写。
 
 | 命令 | 行为 |
 |---|---|
-| `HELP` | 查看命令格式 |
-| `STATUS` | 查看使能、活动电机、方向、剩余时间、反向开关和固定占空比 |
-| `ARM` | 允许后续动作，本命令本身不启动电机 |
-| `MOVE <1..4> <FWD或REV> <毫秒>` | 指定方向运行指定时间，结束后自动停止 |
+| `HELP` | 命令列表 |
+| `STATUS` | 使能、活动电机、方向、剩余时间、占空比、IMU 后端、单次脉冲上限 |
+| `ARM` | 允许后续动作；不启动电机 |
+| `MOVE <1..4> <FWD|REV> <ms>` | 指定方向运行，到期自动停止；标定固件上限 120ms，普通固件 2000ms |
 | `STOP` | 停止全部电机并解除使能 |
+| `IMU <0..3>` | 查询最近一次采样，单行回复 |
+| `IMUALL` | 四路最新快照，和只读固件相同的机器协议 |
+| `STREAM <0..20>` | 开启推流；0 关闭，电机固件默认不推流 |
 
-动作时长范围为 1～2000ms。它是**通电运行时间，不是转角**；惯性、负载和摩擦会影响机械运动。
-同一时刻只允许一个电机运动，忙时新 MOVE 返回 `ERR BUSY`，不排队、不切换电机、不延长当前动作。
-上电为 DISARMED，无启动动作、无电机自检；未 ARM 的 MOVE 返回 `ERR DISARMED`。
-完成一次 MOVE 后保持 ARMED，STOP 则解除使能。
-
-正常回复为 `OK ARMED`、`OK MOVE ...`、`OK STOPPED`。
-非法输入返回 `ERR SYNTAX` 或 `ERR RANGE`，不改变当前动作。空行静默；超过63字节的整行丢弃至下一个换行。
+- 同一时刻只允许一个电机运动；忙时 `MOVE` 返回 `ERR BUSY`，不排队。
+- 上电 DISARMED；未 ARM 的 MOVE 返回 `ERR DISARMED`。
+- 完成 MOVE 后保持 ARMED；STOP 解除使能。
+- 非法输入返回 `ERR SYNTAX` / `ERR RANGE`，不改变当前动作。
+- 空行静默；超过 63 字节的整行丢弃到下一个换行。
 
 空闲状态示例：
 
 ```text
-STATUS armed=0 active=0 dir=- remaining_ms=0 invert=0,0,0,0 duty=170/255
+STATUS armed=0 active=0 dir=- remaining_ms=0 invert=0,0,0,0 duty=90/255 imu=tca9548a max_ms=120 stream_max_hz=20
 ```
 
-只有用户确认机械、电源和干涉情况后，才手动执行 ARM/MOVE。
-初次机械试验宜从很短的时间开始；没有编码器、限位或电流反馈，软件不能判断是否已碰撞或堵转。
+`MOVE` 的毫秒是通电时间，不是转角。普通固件占空比 170/255；标定固件固定 90/255，均为 20kHz。
 
-## 快速切换方向
+### 4.3 IMU 查询
 
-所有硬件参数集中在 [`include/config.h`](include/config.h)：
+```text
+IMU 0 seq=412 t_us=1730000123 age_us=5123 valid=1 ax=0.153 ay=-0.214 az=-9.798 gx=0.002 gy=-0.005 gz=0.010 tempC=29.44
+```
+
+- `t_us` 是读取完成时刻的 `esp_timer_get_time()`，不是曝光时刻。
+- 加速度 m/s²、角速度 rad/s、温度 °C。
+- 量程 ±4g / ±500dps，DLPF 44Hz，divider 9（100Hz 内部输出）。
+- 硬件 I²C 100kHz，每 20ms 扫描四路，串口推流最高 20Hz。采集超时时只影响数据新鲜度，不在电机主循环中等待总线。
+- 采集在 core0 的 FreeRTOS 任务；主循环 core1 只复制快照。
+
+错误回复：
+
+```text
+ERR IMU <ch> <reason>
+```
+
+| reason | 含义 |
+|---|---|
+| `NOT_STARTED` | 采集任务未完成初始化或创建失败 |
+| `NO_DATA` | 通道还没有采样 |
+| `STALE` | 最新采样超过 50ms |
+| `BUS_TIMEOUT` | 最近一次 I2C 事务失败 |
+| `WHO_AM_I` | 初始化时 WHO_AM_I 不匹配 |
+| `INIT` | WHO_AM_I 正常但配置失败 |
+
+### 4.4 关键配置
+
+`include/config.h`：
 
 ```cpp
 constexpr bool INVERT_DIRECTION[NUM_MOTORS] = {false, false, false, false};
+constexpr uint8_t PWM_DUTY = 170;        // 0..255
+constexpr uint32_t PWM_FREQ_HZ = 20000;
+constexpr uint32_t MAX_ACTION_MS = 2000;
+constexpr uint32_t SERIAL_BAUD = 115200;
+constexpr size_t SERIAL_LINE_CAPACITY = 64;
+constexpr int IMU_SDA_PIN = 8;
+constexpr int IMU_SCL_PIN = 9;
+constexpr int IMU_RESET_PIN = 10;
+constexpr uint8_t IMU_MUX_ADDR = 0x70;
+constexpr uint32_t IMU_I2C_HZ = 100000;
+constexpr uint16_t IMU_I2C_TIMEOUT_MS = 20;
+constexpr uint8_t IMU_STREAM_MAX_HZ = 20;
+constexpr uint32_t IMU_SWEEP_PERIOD_MS = 20;
+constexpr uint64_t IMU_STALE_US = 50000;
 ```
 
-四个位置依次对应 M1、M2、M3、M4。哪个电机方向相反，就把对应项改为 `true`，重新远程编译、下载并烧录。
-FWD/REV 是逻辑方向，不预设实际的弯曲/伸直含义。
+`INVERT_DIRECTION` 任一位翻转都会改变该通道电气方向；已有电机映射档案的极性会失效，需要重新辨识。
 
-`PWM_DUTY` 为固定驱动占空比，当前170/255，20kHz；串口不提供速度参数。
-`MAX_ACTION_MS` 是最大单次运行时间。`SERIAL_LINE_CAPACITY` 是接收缓冲容量。
-计时不使用 `delay()`，使用无符号时间差处理 millis 回绕；串口输入按批读取，发送空间不足时丢弃诊断回复，避免串口输出阻塞停机检查。
-毫秒定时受主循环调度影响，不是硬实时或安全认证的停机机制。
+## 5. 构建、烧录、串口
 
-## 远程编译，本地烧录
+### 5.1 串口权限
 
-本机 PlatformIO：`~/.platformio/penv/bin/pio`，也可用 `~/.local/bin/pio`。
-本机 esptool：`~/.platformio/penv/bin/esptool`。
-远程 PlatformIO：`/home/wyyyz/WS/stm32-platformio/.venv/bin/pio`。
-远程共享缓存通过 `PLATFORMIO_CORE_DIR=/home/wyyyz/WS/stm32-platformio/.platformio` 指定，不继承父工程的配置。
+本机已安装：
 
-在工程目录执行：
+- `/etc/udev/rules.d/70-esp32-serial.rules`：CH343 `1a86:55d3` 的 uaccess ACL。
+- `/etc/udev/rules.d/99-platformio-udev.rules`：PlatformIO 官方规则。
+
+仓库内规则文件是 `tools/70-esp32-serial.rules`。重新安装：
 
 ```bash
-python3 tools/fingerctl.py remote-build
-python3 tools/fingerctl.py remote-test
-python3 tools/fingerctl.py fetch
+sudo install -m 0644 tools/70-esp32-serial.rules /etc/udev/rules.d/70-esp32-serial.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=tty --action=change
+getfacl /dev/ttyACM0
+pio device list
 ```
 
-`remote-build` 同步源码后在远程运行 PlatformIO；`remote-test` 在远程运行纯C++测试，不连接开发板。
-同步排除 Git、缓存和产物，不使用 `rsync --delete`。仅重编译发生在远程，本机不下载 ESP32 编译器。
-构建开始先撤销旧成功标记，成功后生成镜像 SHA-256 清单；fetch/flash 校验镜像完整性，flash 默认拒绝比源码更旧的构建。
+规则文件名必须排在 `71-seat.rules` 之前，否则 uaccess ACL 不生效。
 
-确认 VM 已断开，再烧录：
+### 5.2 远程编译 + 本地烧录
 
 ```bash
+# 完整固件
+python3 tools/fingerctl.py remote-build --env esp32s3_n16r8
+python3 tools/fingerctl.py fetch --env esp32s3_n16r8 --artifacts-dir artifacts/esp32s3_n16r8
 python3 tools/fingerctl.py flash \
-  --port /dev/serial/by-id/usb-1a86_USB_Single_Serial_5C4C215836-if00 \
-  --motor-power-off
+  --port /dev/ttyACM0 \
+  --motor-power-off \
+  --artifacts-dir artifacts/esp32s3_n16r8 \
+  --baud 460800
 ```
 
-四个镜像偏移为 bootloader `0x0`、partitions `0x8000`、boot_app0 `0xe000`、firmware `0x10000`。
-脚本在本机调用 esptool，并由其校验写入数据；不会自动发送 ARM/MOVE。
+```bash
+# 单只 MPU6050 测试
+python3 tools/fingerctl.py remote-build --env mpu6050_test
+python3 tools/fingerctl.py fetch --env mpu6050_test --artifacts-dir artifacts/mpu6050_test
+python3 tools/fingerctl.py flash \
+  --port /dev/ttyACM0 \
+  --motor-power-off \
+  --artifacts-dir artifacts/mpu6050_test \
+  --baud 460800
+```
 
-安全串口检查：
+烧录布局固定：
+
+| 偏移 | 镜像 |
+|---|---|
+| `0x0` | `bootloader.bin` |
+| `0x8000` | `partitions.bin` |
+| `0xe000` | `boot_app0.bin` |
+| `0x10000` | `firmware.bin` |
+
+`remote-build` 的 rsync 排除 `.git/`、`.pio/`、`artifacts/`、`simulation/`、`.venv/` 和缓存。
+`flash` 默认拒绝比源码旧的产物；确需旧产物加 `--allow-stale`。烧录前关闭 CuteCom、`pio device monitor` 等占用 `/dev/ttyACM0` 的程序。
+
+### 5.3 串口检查与监视
 
 ```bash
 python3 tools/fingerctl.py probe --port /dev/ttyACM0
-```
-
-probe 只发送 STOP、HELP、STATUS，检查预期回复及 `armed=0 active=0`，不发送 ARM/MOVE，检查后关闭串口。
-交互式串口：
-
-```bash
 python3 tools/fingerctl.py monitor --port /dev/ttyACM0
 ```
 
-monitor 默认调用本机 PlatformIO，使用空的临时配置目录，避免本机为监视串口加载 ESP32 编译平台。
-probe/monitor 都请求 DTR/RTS 无效，但驱动或串口桥打开端口时仍可能出现电平瞬态，不能代替断开 VM 和 STBY 硬件下拉。
-monitor 会转发你手动输入的命令，动作须由你本人确认。`--engine pyserial` 可使用备用终端，不能多个终端同时占用串口。
-没有 JTAG 探针的验证不等于完成断点调试，本阶段使用串口进行实机检查。
+- `probe` 只发送 STOP/HELP/STATUS，检查 `armed=0 active=0`，不发送 ARM/MOVE。
+- `probe`/`monitor`/`flash` 都需要 `/dev/ttyACM0` 空闲；CuteCom 先断开。
+- `monitor` 调用本机 `pio device monitor`，使用空的临时配置目录，不加载 ESP32 编译平台。
+- 备用终端：`--engine pyserial`。
+- 本机 `pio` 只用于监视；不要在本机执行 `pio run -t upload`，那会重新下载 ESP32 工具链。
 
-`python3 tools/fingerctl.py info` 查看路径配置。远程主机、目录、PIO路径可通过命令参数或 `FINGERCTL_*` 环境变量覆盖，详见 `--help`。
-VS Code 的 `.vscode/tasks.json` 提供远程构建、测试、下载、烧录及串口入口；烧录任务要求手动输入 YES 确认断电。
+`python3 tools/fingerctl.py info` 查看路径配置；主机、目录、PIO 路径可用 `FINGERCTL_*` 环境变量覆盖。
 
-## 验证边界
-
-远程构建和逻辑测试由主代理运行；实机只检查不启动电机的串口接口。
-电机实际方向、机械干涉、固定占空比是否合适以及带载停止效果，必须由用户后续人工确认，不能由编译或模拟测试推断。
-
-## 本次已执行的验证
+### 5.4 已确认的实机结果
 
 | 项目 | 结果 |
 |---|---|
-| 远程 ESP32-S3 固件编译 | 通过，固件镜像287952字节 |
-| 远程 native 回归 | 4个测试套件，30项通过 |
-| 产物下载 | 四镜像SHA-256校验通过 |
-| 本机烧录 | 四镜像写入后均通过esptool哈希校验 |
-| 实机 probe | STOP、HELP、STATUS全部收到正确回复 |
-| 本机 PlatformIO monitor | 已打开115200终端，退出码0，串口已释放 |
-| 监视器退出后的单独STATUS | armed=0、active=0、remaining_ms=0 |
+| `esptool flash-id` | ESP32-S3，16MB flash，MAC `e0:72:a1:d5:6d:ec` |
+| `mpu6050_test` 烧录 | 成功，四镜像哈希校验通过 |
+| 串口输出 | `WHO_AM_I=0x70`，随后持续输出加速度/角速度/温度 |
+| native 测试 | 5 个套件，51 项通过，含 MPU6500/9250 温度换算 |
+| `tca9548a_test` | 硬件 I²C 100kHz、TCA 0x70 全掩码回读通过；CH0～CH3 全部 WHO=0x70，8s 记录 38/38/38/37 帧 |
+| 主固件远程编译 | `esp32s3_n16r8`、`imu_motor_calibration` 均为硬件 TCA 后端，同一主程序 |
+| `soft4_mpu_test` 历史构建 | 旧直连诊断的 IMUALL 固件 282,688 B；不是当前运行固件 |
+| 软件 I²C 临时协议模型 | 四路寄存器读取、重复 START/STOP、末字节 NACK、有符号样本、温度换算、缺失设备隔离、SDA/SCL 卡低处理通过 |
+| 最初四路接线验证 | 旧 5Hz 输出采集 15s，MPU0～3 各 62 帧、读取错误 0，四路 `WHO_AM_I=0x70`；加速度模长 9.658～10.120m/s² |
 
-未在开发板上发送 ARM/MOVE；未进行实际电机动作、方向或机械干涉测试。
+主固件硬件 TCA 版本已烧录验证：四路 `IMU` 返回有效数据和正确换行；8s 20Hz 推流每路各收到 158 帧；推流中 STOP 应答正常，未 ARM 的 MOVE 被拒绝。记录为 `artifacts/esp32s3_n16r8/main-smoke.log`、`main-smoke.json`。采集任务在 core0，电机定时在 core1；启动保持 DISARMED。动态实验切到同一程序的受限编译参数后，必须先确认停机，再用 ask 确认开启 VM，之后不上传固件。
 
-## STEP/IGS 几何与 DH 运动学
+示例输出：
 
-用户随后已通过串口使四个电机动作。下面是独立的 CAD 几何分析，不连接串口，不改固件，不发送任何电机指令。
-
-分析输入为根目录的 `机器手2.STEP`（主模型）和 `机器手2.IGS`（独立轴线交叉核对）。
-STEP 使用毫米单位，FreeCAD 导入后有24个实体实例、331个解析圆柱面；必须计入嵌套子装配的全局变换，不能把零件局部点直接当装配坐标。
-
-在本机用 Pixi 重现：
-
-```bash
-pixi run --manifest-path simulation/pixi.toml analyze
+```text
+MPU6050 test: SDA=GPIO17 SCL=GPIO18 addr=0x68
+WHO_AM_I=0x70
+MPU6050 ready
+a[  9.34   0.05   3.06] m/s2  g[ -0.052   0.020   0.010] rad/s  t=41.90 C
 ```
 
-FreeCAD 1.1.4 是本机已安装的 CAD 应用，由 `freecadcmd` 使用其自身 Python 运行；不要在 Pixi Python 中直接导入 FreeCAD。
-Pixi 环境提供 Pinocchio、MuJoCo、OpenCV 和 SciPy，`simulation/pixi.lock` 锁定环境。运行时运动学统一从标准 URDF 交给 Pinocchio 计算；下面的 DH 表仅作为 CAD 分析记录和独立参考，不是另一套运行时 FK 实现。
 
-主要结果：
+## 6. 仿真
 
-| 文件 | 内容 |
-|---|---|
-| `simulation/analysis/step_geometry.json` | 输入SHA-256、零件层级与全局变换、圆柱面/平面证据、世界坐标网格 |
-| `simulation/analysis/hand_dh.json` | 四轴、标准DH、基座及工具固定变换、数值验证残差 |
-| `simulation/analysis/iges_validation.json` | IGS旋转曲面对四根轴的独立验证 |
-| `simulation/analysis/cad_axes_side.png` | 实际CAD装配侧视图，红线为候选电机输出轴 |
+本机现有 Python 环境位于 `simulation/.pixi/envs/default/`。`finger_sim.run` 保持纯虚拟闭环；`finger_sim.host.imu` 专用于四路实物 IMU 驱动的相对姿态显示，不接摄像头、不驱动电机。
 
-### 建系约定
-
-采用标准DH：`A_i = Rz(q_i + theta_offset_i) Tz(d_i) Tx(a_i) Rx(alpha_i)`，关节i的轴为 `z_(i-1)`。
-`q=0` 表示当前CAD导出姿态，不是编码器零位、电机正方向或手指完全伸直姿态。
-基座固定变换和末端工具旋转不可省略，完整正运动学为 `world_T_base * A1 * A2 * A3 * A4 * frame4_T_tool`。
-JSON中长度用毫米、角度用弧度；进入MuJoCo时长度乘0.001。
-
-以下是这套明确建系方式下的参数，不是零件外形边长，也不是唯一可能的DH表：
-
-| 关节（根部到末端） | a / mm | d / mm | alpha / 度 | theta_offset / 度 |
-|---|---:|---:|---:|---:|
-| J1 | 22.012492 | 0 | 90 | 0 |
-| J2 | 41.012433 | 4.000000 | -90 | -8.845288 |
-| J3 | 38.835551 | 0 | 0 | 9.056729 |
-| J4 | 47.078917 | 1.512492 | 0 | -61.985155 |
-
-指尖参考TCP定义为末端刚体 `Part__Feature011` 的远端平面中心：
-FreeCAD Face41（JSON索引40），面积234 mm²，局部坐标 `[18.5, 47.012492197250495, -2.5]` mm。
-这不是已测量的IMU安装点；若IMU或接触点位置不同，应修改工具参考点后重新推导。
-
-四电机实例沿链依次为 `Part__Feature`、`Part__Feature003`、`Part__Feature012`、`Part__Feature018`。
-FreeCAD显示标签后缀1215～1218只是实例标识，不代表四种不同的电机型号。
-用户已确认 J2 是横摆轴，J1、J3、J4 是屈伸轴；相邻输出轴夹角为90°、90°、0°，与 CAD 几何一致，不强行采用“横摆必须在链首”的模板。
-机械J1～J4与串口M1～M4的对应、正方向和机械零位仍需人工确认，不能由GPIO编号推断。
-
-### 验证与使用边界
-
-每根STEP轴均在IGS中找到25个同轴旋转曲面证据；两种文件总表面积相对差约7.33e-7。
-DH需与独立的世界坐标螺旋轴正运动学比较，并以随机角度核对数值一致性；这些随机角度只是代数验证，不代表机械允许范围。
-尚未从文件中确定机械限位、减速比、电机力矩、材料质量/惯量或摩擦，不能把当前几何结果当作已标定动力学模型。
-上述 CAD 数据已用于下面的 MJCF/URDF 模型；几何一致不等于完成实物碰撞检查、方向确认或位置反馈标定。
-
-
-## 四自由度数字模型、定时脉冲闭环与校准
-
-本阶段在本机 Pixi 环境运行，不访问串口、不上传固件、不发送实物电机指令。远程 PlatformIO 编译流程不变。当前单机单指不引入 ROS；感知、控制和驱动以 `Observation` 与 `PulseCommand` 解耦。
-
-运行时只有一套运动学：Pinocchio 4.1.0 从标准 URDF 计算连杆位姿和雅可比；MuJoCo 3.17.0 负责动力学、相机和传感器。ArUco 检测与平面 PnP 使用 OpenCV 4.14，安装变换拟合和笛卡尔位置 IK 使用 SciPy，STL 导出使用 trimesh。没有并行的手写 FK 运行路径。
-
-### 文件与运行
-
-| 路径 | 用途 |
-|---|---|
-| `simulation/models/finger.xml` | MJCF：24 个真实 CAD 网格、四关节、定力矩电机、相机和末端传感器 |
-| `simulation/models/finger.urdf` | 固定世界基座的同一关节链，供 Pinocchio 使用，无需 ROS |
-| `simulation/models/manifest.json` | SI 单位、关节顺序、标记/IMU/TCP 固定变换、输入哈希与建模假设 |
-| `simulation/models/markers/marker_*.png` | `DICT_4X4_50` 打印图案，含白色静区 |
-| `simulation/scene_config.json` | 软件探索范围、相机、标记、IMU、参考动力学、脉冲与校准预算 |
-| `simulation/finger_sim/control.py` | 有期限的方向脉冲、单轴轮流修正、反馈门控、停止锁存与位置 IK |
-| `simulation/finger_sim/calibration.py` | 启动静置、受限微动、相机/标记变换拟合及可保存的装配校准 |
-| `simulation/finger_sim/estimation.py` | 真实像素与带噪 IMU 的关节状态估计；只通过 Pinocchio 投影运动学 |
-| `simulation/finger_sim/run.py` | 共用闭环引擎、无界面评估、原生查看器、交互命令和故障场景 |
-| `simulation/scenarios/` | 目标换向与动作中停止的时间表 |
-| `simulation/results/` | 无界面运行的报告、逐帧 CSV、命令事件、估计器输入 PNG；生成结果不纳入 Git |
-
-以下命令在仓库根目录执行。运行入口会重建共享的 `simulation/models`，同一工作目录内应顺序运行，不能并发重建；回归测试使用隔离的临时模型。
+### 6.1 环境与命令
 
 ```bash
 pixi run --manifest-path simulation/pixi.toml build-model
@@ -228,13 +389,15 @@ pixi run --manifest-path simulation/pixi.toml demo
 pixi run --manifest-path simulation/pixi.toml demo-reversal
 pixi run --manifest-path simulation/pixi.toml demo-stop
 pixi run --manifest-path simulation/pixi.toml calibrate
+pixi run --manifest-path simulation/pixi.toml identify-motors
+pixi run --manifest-path simulation/pixi.toml demo-mapped
 pixi run --manifest-path simulation/pixi.toml view --interactive --no-occlusion
 pixi run --manifest-path simulation/pixi.toml test-scene
 ```
 
-`demo` 默认运行 20 秒，目标为 `[6, -6, 6, 6]` 度，目标阶段第 14～17 秒黑屏。`demo-reversal` 在第 10 秒反向，运行 30 秒；`demo-stop` 在 0.45 秒取消正在执行的脉冲。查看器与无界面入口使用同一控制引擎；查看器在终端打印事件，`C` 切换固定/自由视角。旧的 `--manual` 位置滑块入口已移除；原生 Control 面板不再表示关节目标角度。
+`demo` 默认 20s，目标 `[6,-6,6,6]` 度，14～17s 黑屏；`demo-reversal` 10s 反向；`demo-stop` 0.45s 取消脉冲。
 
-在启动 `--interactive` 的终端输入：
+交互命令：
 
 ```text
 target 3 -3 3 3
@@ -243,93 +406,264 @@ target 6 -6 6 6
 quit
 ```
 
-`target` 的四个数按 J1～J4 排列，单位为度。新目标会取消旧脉冲；`stop` 清除目标并锁存停机，必须再显式发送目标才能继续；`quit` 停机后退出。可用 `--seconds` 设置运行时长。
+`target` 四个数按 J1～J4，单位度。`stop` 清除目标并锁存停机；新目标取消旧脉冲。`--tcp-target X Y Z` 使用世界坐标米，只约束末端位置。
+
+退出码：0 到达/显式停止，2 无视觉估计，3 模型不一致，4 位置 IK 不可达，5 超时，6 校准失败，7 初始目标无效，8 电机辨识/映射失败。
+
+### 6.1.1 四路实物 IMU → EKF → 仿真显示
+
+估计器复用远程 `wyyyz@10.126.126.10:~/WS/finger-control/simulation/finger_sim/ekf.py` 的 `JointEkf`；串口解析与传输复用同项目 `host/protocol.py`。没有另写一套姿态融合，也不把 MuJoCo 的模拟传感器或关节真值当作实物输入。
+
+从仓库根目录无界面持续运行（不需要系统 PATH 中有 `pixi`，也不需要打开 MuJoCo）：
 
 ```bash
-pixi run --manifest-path simulation/pixi.toml demo --target-deg 3 -3 3 3 --no-occlusion
-pixi run --manifest-path simulation/pixi.toml demo --seconds 10 --occlude 0.1 0.6 --output results/vision-loss-active
+PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.host.imu --port /dev/ttyACM0
 ```
 
-也支持 `--tcp-target X Y Z`，单位为世界坐标米；IK 只约束末端位置，不约束姿态。目标超范围会拒绝而非静默裁剪。退出码：成功到达或显式停止为 `0`，无法建立视觉估计为 `2`，模型不一致为 `3`，位置 IK 不可达为 `4`，运行结束未到达/超时为 `5`，校准失败为 `6`，初始关节目标无效为 `7`。
+仅在需要三维展示时追加 `--viewer`；默认只运行采集和 EKF，持续写出测量、估计和状态文件。
 
-### 闭环与安全门控
-
-控制器只能读取估计的四轴角度、角速度、时间戳和观测质量。MuJoCo `qpos`、真实相机位姿、真实安装误差只供独立评估，不能作为反馈。执行器不接收角度或速度目标，而只接收电机编号、方向和通电时长；参考仿真通电时施加固定 ±0.03 Nm，断电为零力矩。
-
-每次只驱动误差最大的一个轴，脉冲请求限于 10～80 ms；结束后等待至少 80 ms，并取得新的健康观测才允许再动。`pulse_control.nominal_speed_rad_s` 只是误差换算到初始脉冲时长的比例尺度，不是速度指令或传感器读数。正反方向由 `pulse_control.direction_signs` 快捷切换，与仿真被控对象的 `reference_dynamics.motor_direction_signs` 独立，不能同时反向来掩盖接线错误。
-
-运动必须同时满足 `tracked`、当前相机已标定、观测秩为 4、观测年龄不超过 150 ms，并经过三个不同时间戳的健康帧。丢失视觉、欠秩、过期或乱序观测会取消活动脉冲；完全没有新包也会超时停驱动。恢复视觉后重新累计三帧，不能凭 IMU 预测状态继续盲动。进入误差容限时先关断脉冲，完成静置并累计有效帧后才报告 `converged`；停住后仍会监视偏移并修正。
-
-无界面输出 `report.json`、`trace.csv`、`commands.jsonl` 和 `frame_*.png`。报告分开列出估计误差与仅评估可见的真实误差；`durations_s` 是请求时长，`total_on_time_s` 与 `max_on_time_s` 按实际施加驱动的物理步积分，因此提前 STOP 不会被算成完整脉冲。当前 500 Hz 物理时钟的期限量化误差小于一个 2 ms 步长。PNG 保存实际送入估计器的画面，黑屏时也保存黑屏。
-
-### 标记与 IMU 安装提案
-
-| 标记 | 随动关系 | 黑色图案 / 含静区边长 | 建议位置 |
-|---|---|---|---|
-| ID0 | 固定基座参考 | 30 / 37.5 mm | 基座旁的独立刚性标定板，相对正对相机的姿态倾斜 30°，支撑留在背面 |
-| ID1 | J1 后的 link1 | 14 / 17.5 mm | 第一节侧面夹片；相对候选面中心向根部移 10 mm，避开第二节壳体遮挡 |
-| ID2 | J2 后的 link2 | 14 / 17.5 mm | `Part__Feature009` 的侧面刚性夹片 |
-| ID3 | J3 后的 link3 | 14 / 17.5 mm | `Part__Feature016` 的侧面刚性夹片 |
-| ID4 | 末端 link4 | 14 / 17.5 mm | `Part__Feature011` 侧面，IMU 放在相对背面 |
-
-不要把图案贴在转轴、螺钉或跨关节的零件上。上述夹片和标定板是新增安装提案，不是原 STEP 零件。ID0 必须刚性连接基座，尺寸及相对基座的变换必须已知；若它与相机一起随意摆放，就不能作为机械臂的世界参考。打印后应按毫米实测，不能按图片查看器缩放比例裁切。
-
-相机当前为 960×720 斜视，可观测四关节，不强制把视觉只分给三个屈伸轴。估计器从真实渲染像素检测角点，用 ID0 的 PnP 建立相机外参。当前实现假定相机内参已知；实物必须先在固定分辨率、焦距和镜头模式下标定内参，不能拿仿真内参直接处理手机视频。
-
-IMU 输入是传感器坐标中的三轴角速度和加速度计比力，不是直接的 J2 角度。角速度通过 Pinocchio 角雅可比映射；仅在准静态门控通过时用重力方向校正，不做加速度双积分求位移。仿真加入固定种子的白噪声，尚未覆盖真实 MPU6500 的温漂、通信延迟和安装松动。
-
-### 每次启动与装配校准流程
-
-装配校准的前提是操作者把手指放到一个**可重复的已知参考姿态**，并在初始采样窗口保持静止。示例显式声明 CAD 零位 `[0,0,0,0]`，这不代表实物自然停下的位置就是机械零位。仅靠未知安装偏移的标记和相对角速度，不能声称自动恢复绝对关节零位；参考姿态误差可能被吸收到标记安装旋转中。校准文件将未验证参考标为 `reference_verified=false`，不虚构零位不确定度。
-
-首次装配或标记重新粘贴后运行微动校准：先用静置样本估计陀螺零偏并从当前 ID0 图像初始化相机，再让 J1～J4 逐轴执行 `+3、-3、-3、+3` 组脉冲。每组含三个 12 ms 脉冲，每次之后静置 120 ms，因此围绕参考姿态探索两侧而不是持续单向累积。每轴最大偏离预算 1.5°、最小有效激励 0.3°、累计通电预算 180 ms；起始参考姿态没有双侧余量时直接拒绝。
-
-末端陀螺仪为每次单轴微动提供相对转角标签；用 Pinocchio 的关节轴方向校验，再联合多帧真实角点拟合当前相机六维外参及四个标记相对连杆的六维安装修正。优化使用 SciPy `least_squares`，刚体增量使用 Pinocchio `exp6`。不读取 `qpos` 作为标定标签，不在标定结束后重置或瞬移关节。
-
-校准中丢标记、相机停止出帧、IMU 停更、超出微动角度或通电预算都会取消正在执行的脉冲并终止本次校准；不会自动继续探测。小角度数据可能在某些深度/倾斜方向弱可观测，质量报告使用**剔除先验残差后的像素雅可比**和参数尺度报告奇异值、条件数及弱方向，不能把优化收敛等同于全部安装参数精确恢复。
+已有 Pixi 命令时也可用：
 
 ```bash
-# 注入相机/标记安装误差，再校准并连续进入闭环；不连接实物
-pixi run --manifest-path simulation/pixi.toml calibrate
-
-# 同一组标记装配误差，重启后改变相机位置和角度，再从新像素定位
-pixi run --manifest-path simulation/pixi.toml demo \
-  --calibration results/calibrate/calibration.json --perturb-mounts \
-  --camera-offset-m 0.035 -0.005 0.005 --camera-rotation-deg 4 -3 8 \
-  --no-occlusion --output results/restart-new-camera
+pixi run --manifest-path simulation/pixi.toml imu-live --port /dev/ttyACM0
+pixi run --manifest-path simulation/pixi.toml imu-view --port /dev/ttyACM0
+pixi run --manifest-path simulation/pixi.toml imu-record --port /dev/ttyACM0
 ```
 
-校准结果默认存为 `simulation/results/calibrate/calibration.json`。`--calibration` 复用装配变换，不把旧会话相机外参当作本次相机位姿；每次启动仍从新 ID0 像素定位。相机在一次运行中必须固定，移动后应停机并重新启动定位。重新安装标记、IMU 或改变参考关系后，应重新微动校准；实物每次启动还应重新检查静置零偏。
+- 固件支持 `IMUALL` / `STREAM 20` 即可：`soft4_mpu_test` 只读环境或当前电机固件。串口不能被 CuteCom 或另一进程同时读取。
+- 未加载标定档案时，默认声明 MPU0～3 分别位于 link1～4；`--channel-joints` 可改声明，但不会因此变成已测映射。
+- 启动静置至少 2s 测当次陀螺零偏。无档案时仅按重力对齐倾斜，输出 `heading_observed=false`、`channel_mapping_verified=false`。
+- 有实物实验生成的 `profile.json` 时追加 `--calibration <profile.json路径>`，自动加载通道映射和完整安装旋转，不再以名义航向替代实测结果；仍在启动时重测零偏。底座和安装不变，启动时回到档案参考姿态。
+- 四路数据进入原有 20 状态 EKF：`[q(4), qdot(4), gyro_bias(12)]`；按设备时间差预测，使用真实陀螺和准静态重力方向更新。没有视觉时状态叫 `imu_relative`，不冒充视觉 `tracked`。
+- MuJoCo 只用估计角度设置 CAD 的 `qpos` 并执行 `mj_forward` 显示；不运行电机控制或动力学闭环。该入口只请求 `STREAM 20`，不发送 ARM/MOVE/STOP。
+- 250ms 内没有新鲜数据即显示 `stale`，清零显示速度、冻结最后角度；设备时钟回退则退出，要求重新建立参考，不能继续跨重启积分。
+- 查看器显示通道新鲜度、四关节角度和相对参考状态。按 **R** 静置重新归零，关闭窗口或 Ctrl+C 退出。
+- 输出目录默认 `simulation/results/live-imu/`：`measurements.jsonl` 保存真实测量和设备时间戳，`trace.csv` 保存估计角度，`reference.json` 保存启动零偏/重力对齐，`live.json` 是当前状态，退出后写 `report.json`。
 
-自定义装配校准可用 `--calibrate --reference-pose-deg J1 J2 J3 J4 --save-calibration PATH`。未提供参考姿态时不能运行装配微动。目标时间表和黑屏窗口相对目标阶段计时，传感器、校准及控制内部共用连续的绝对仿真时钟。
+已执行：实物无界面链路连续运行约 12s，四路各收到 226 份测量，完成 188 次 EKF 更新，接受 752 次陀螺和 752 次重力方向观测，拒绝数均为 0；相关 17 项测试通过。记录见 `simulation/results/live-imu-smoke/`。无窗口持续运行可写入 `simulation/results/live-imu-headless/`；未用摄像头测量实物角度误差。
 
-### 已执行的验证与数值边界
+### 6.1.2 笔记本视觉：YOLOE + XFeat
 
-以下均为本机真实 MuJoCo 渲染、OpenCV 检测和带噪 IMU 的运行结果，不是实物指标。参考物理为 500 Hz，图像/估计为 30 Hz。
+视觉入口在 `simulation/vision/`，用 **uv** 单独管理 Python 3.11 环境，不修改已有 Pixi 仿真环境。uv 已加入 `~/.bashrc` 和 `~/.zshrc`；默认 PyPI 源在 `~/.config/uv/uv.toml` 配为 USTC，项目中的 PyTorch/torchvision 使用官方 CPU 专用索引。
 
-| 场景 | 已观察的结果 |
+从仓库根目录运行：
+
+```bash
+uv sync --project simulation/vision
+uv run --project simulation/vision python simulation/vision/setup_models.py
+uv run --project simulation/vision python simulation/vision/live.py
+```
+
+使用 `/dev/video0`，显示/推理图像为 640×360；CPU 默认 4 线程。按 **R** 框选机械手并按 Enter，建立视觉参考；**C** 清除参考，**Q/Esc** 或窗口关闭按钮正常退出（状态码 0）。黄色框/区域是 [YOLOE-26n](https://docs.ultralytics.com/models/yoloe/) 的视觉提示检测/分割；绿色点是 [XFeat](https://github.com/verlab/accelerated_features) 学习特征，紫色线是经二维 RANSAC 筛选的参考帧对应。
+
+不使用人体 YOLO Pose 的关键点冒充机械关节。这里输出的是检测和二维图像对应，尚未作为三维视觉观测送入 EKF；现有贴纸也可能贡献 XFeat 特征，不能据此宣称已验证无标记姿态估计。
+
+`--roi X Y WIDTH HEIGHT` 可在启动时给定显示图像坐标中的参考框；`--no-window --seconds 20` 用于无界面实测。结果默认写入 `simulation/results/learned-vision/{live.json,preview.jpg,report.json}`，包含真实检测置信度、特征匹配/内点数、耗时和处理频率。权重及上游 XFeat 源码下载到被忽略的 `simulation/vision/models/`，`downloads.json` 记录来源、固定版本和 SHA256。
+
+本机 CPU 4 线程实测：640×360 图像、YOLOE 输入 416，20s 处理 187 帧（9.35 FPS）；最近 120 帧耗时中位数为 YOLOE 32.8ms、XFeat 45.9ms。报告在 `simulation/results/learned-vision-smoke/report.json`。检测框存在漏检，框选参考需对应当前机械手位置；以上是运行速度，不是检测准确率或三维姿态精度。
+
+窗口生命周期回归：`uv run --frozen --project simulation/vision python -m unittest discover -s simulation/vision/tests -v`。已通过真实 Qt 窗口创建、显示、销毁后检查退出的测试；无桌面显示时跳过该 GUI 测试。
+
+### 6.1.3 自动 IMU 映射与安装标定（实物电机实验）
+
+入口：`finger_sim.host.calibrate_imu`。四块传感器必须分别固定在四个串联连杆，底座固定并按 CAD 方向放正，关节两方向都有微动余量。初始 `--reference-pose-deg 0 0 0 0` 是声明的参考，不是实测绝对零位。
+
+先断开电机 VM、保留 USB，构建和烧录受限固件；确认启动停机后再恢复 VM：
+
+```bash
+python3 tools/fingerctl.py remote-build --env imu_motor_calibration
+python3 tools/fingerctl.py fetch --env imu_motor_calibration --artifacts-dir artifacts/imu_motor_calibration
+python3 tools/fingerctl.py flash --port /dev/ttyACM0 --motor-power-off --artifacts-dir artifacts/imu_motor_calibration --baud 460800
+python3 tools/fingerctl.py probe --port /dev/ttyACM0
+PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.host.calibrate_imu --port /dev/ttyACM0 --execute
+```
+
+实验前关闭其他串口读取进程。程序检查 STOP/STATUS 应答和标定固件的 90/255 占空比、120ms 上限；静置 3s，再按原始 M1～M4 分别正反向短脉冲。默认每方向 4 次，第一次 20ms、其余 40ms，每次等待 350ms。数据过期 150ms、角速度超过 2rad/s 或观测累计运动超过 5°时停止。没有电流/限位反馈，脉冲时间上限不等于机械角度硬限。
+
+通过各电机影响的 IMU 集合（4、3、2、1，且必须嵌套）同时辨识电机/关节、IMU/连杆映射；用正反转轴及重力，枚举电机极性并拟合四个 `R_body_sensor`。反转不一致、运动不足、耦合导致无法唯一辨识、安装航向不可观时不生成有效档案。
+
+结果在 `simulation/results/imu-calibration/<时间>/`：`measurements.jsonl`、`events.jsonl`、`report.json`；仅辨识成功时生成 `profile.json`。档案含映射、极性、安装旋转、陀螺零偏与噪声、拟合残差和 CAD 绑定。未做加速度计六面偏置/比例标定，也未测绝对关节零位。用上述只读 EKF 命令追加 `--calibration` 即可消费结果，不会启动电机。
+
+验证：22 项 Python 测试、50 项 native 测试通过；包含未知排列/任意安装旋转恢复、反转错误和耦合拒绝、航向不可观拒绝，以及标定档案进入原有 EKF 后的四关节运动。
+
+### 6.2 CAD 几何与 DH
+
+输入：`机器手2.STEP`（主模型）、`机器手2.IGS`（轴线交叉核对），单位毫米。
+分析产物：`simulation/analysis/step_geometry.json`、`hand_dh.json`、`iges_validation.json`、`cad_axes_side.png`。
+
+```bash
+pixi run --manifest-path simulation/pixi.toml analyze
+```
+
+标准 DH：`A_i = Rz(q_i + theta_offset_i) Tz(d_i) Tx(a_i) Rx(alpha_i)`，关节 i 轴为 `z_(i-1)`。
+`q=0` 是当前 CAD 导出姿态，不是编码器零位或完全伸直姿态。
+
+| 关节 | a / mm | d / mm | alpha / 度 | theta_offset / 度 |
+|---|---:|---:|---:|---:|
+| J1 | 22.012492 | 0 | 90 | 0 |
+| J2 | 41.012433 | 4.000000 | -90 | -8.845288 |
+| J3 | 38.835551 | 0 | 0 | 9.056729 |
+| J4 | 47.078917 | 1.512492 | 0 | -61.985155 |
+
+- J2 是横摆轴，J1/J3/J4 是屈伸轴；相邻输出轴夹角 90°/90°/0°。
+- 四电机实例沿链：`Part__Feature`、`Part__Feature003`、`Part__Feature012`、`Part__Feature018`。
+- 指尖 TCP：`Part__Feature011` 远端平面中心，局部坐标 `[18.5, 47.012492197250495, -2.5]` mm；不是 IMU 安装点。
+- 运行时运动学以 `finger.urdf` + Pinocchio 为准，DH 表只作 CAD 分析记录。
+
+### 6.3 关键文件
+
+| 路径 | 内容 |
 |---|---|
-| 40 ms 单脉冲与提前取消 | J1 分别转动约 0.688° 与 0.344°；到期/取消后驱动为零，无接触 |
-| 默认闭环及目标换向 | 均到达估计目标；反向时间表在 10 s 换向，约 15.368 s 再次收敛 |
-| 动作中 STOP | 0.450 s 取消原应于 0.480 s 到期的第三脉冲，此后不再发脉冲；累计实际通电 0.210 s |
-| 动作中黑屏 0.1～0.6 s | 0.100 s 取消活动脉冲，黑屏期间停驱动，恢复健康帧后继续并收敛 |
-| 微动校准，种子 20261026 | 203 帧；四轴最大偏离 0.6193°，每轴实际通电 144 ms，最大单脉冲 12 ms，无接触 |
-| 同次装配校准后的目标闭环 | 重投影 RMS 1.205→0.178 px；最终真实四轴误差 `[-0.568,0.672,-0.740,-0.532]°` |
-| 独立留出动作，种子 7 | 使用未参与拟合的约 4.125° 四轴动作；校准后关节误差范数和 TCP 误差均改善，TCP 误差小于 2 mm |
-| 已保存装配校准，重启改变机位 | 新像素定位后闭环收敛；最终真实最大关节误差约 1.875°，不能宣称任意机位均有 1° 真实精度 |
-| 原生查看器 | 实际显示 CAD/五个标记，接收终端新目标并再次收敛，15 s 自动关闭，退出码 0 |
+| `simulation/models/finger.xml` | MJCF：CAD 网格、四关节、定力矩、相机、4×IMU |
+| `simulation/models/finger.urdf` | Pinocchio 使用的同一关节链 |
+| `simulation/models/manifest.json` | 单位、关节顺序、标记/IMU/TCP 固定变换 |
+| `simulation/models/markers/` | `DICT_4X4_50` 标记 PNG |
+| `simulation/scene_config.json` | 相机、标记、IMU 安装、参考动力学、控制预算 |
+| `simulation/finger_sim/control.py` | 定时脉冲、单轴修正、反馈门控、位置 IK |
+| `simulation/finger_sim/calibration.py` | 静置、微动、相机/标记变换拟合 |
+| `simulation/finger_sim/estimation.py` | 像素 + 4×IMU 关节状态估计 |
+| `simulation/finger_sim/motor_mapping.py` | 电气通道置换/极性辨识 |
+| `simulation/finger_sim/run.py` | 闭环引擎、无界面评估、查看器 |
+| `simulation/finger_sim/ekf.py` | 从远程用户实现复用的关节空间 EKF |
+| `simulation/finger_sim/host/protocol.py` | 复用的 POSIX 串口、IMUALL 解析；只读模式不 ARM |
+| `simulation/finger_sim/host/imu.py` | 无摄像头实物 IMU 接入、静置参考、EKF 与 CAD 查看器 |
+| `simulation/results/` | 运行报告、CSV、PNG；不纳入 Git |
 
-32 项回归通过，覆盖 Pinocchio–MuJoCo 几何/TCP 雅可比、真实像素角点、IMU 坐标、部分遮挡预测、脉冲到期与停止锁存、反馈停更/乱序、目标替换、收敛静置门控、新机位定位、装配校准独立留出，以及校准过程丢标记和完全停帧的关断。所有测试均使用临时资产，不依赖上次运行结果。
+运行时只有一套运动学：Pinocchio 4.1.0 从 URDF 计算位姿/雅可比；MuJoCo 3.17.0 负责动力学、相机和传感器；OpenCV 4.14 做 ArUco/PnP；SciPy 做拟合/IK。
 
-当前模型使用 `implicitfast`、地球重力、`gravcomp=1`、0.1 Nm·s/rad 阻尼和定力矩驱动，模拟高减速比下的可控小步动作，不是已辨识的真实电机/蜗杆模型。质量、惯量、摩擦、回差、方向与通电时间响应均未实物辨识；包围盒碰撞代理也不能证明实物没有干涉。J1/J3/J4 的 ±35°、J2 的 ±20°只是 CAD 姿态附近的软件探索范围，不是机械限位。
+### 6.4 闭环与校准
 
-接入实物前要确认电机映射与极性、重复参考姿态、相机内参与 ID0 固定关系、IMU 安装关系和最短可动脉冲；由 MCU 独立负责脉冲到期关断和 STOP，不能依赖视频线程按时运行。当前控制/校准入口仅实现并验证了仿真，不会因运行示例而连接 ESP32。Pixi 锁定 `linux-64`，尚未验证老版 Jetson Nano 的 ARM/JetPack 环境。
+- 控制器只读估计角度、角速度、时间戳、观测质量；不读 MuJoCo `qpos`。
+- 执行器只接收电机编号、方向、通电时长；仿真固定 ±0.03 Nm。
+- 每次只驱动误差最大的轴，脉冲 10～80ms；结束后至少等 80ms 并取得新健康观测。
+- 运动需满足 `tracked`、相机已标定、观测秩 4、观测年龄 ≤150ms、连续 3 个不同时间戳健康帧。
+- 丢视觉/欠秩/过期/乱序会取消活动脉冲；恢复后重新累计 3 帧。
+- 进入误差容限先关断脉冲，静置并累计有效帧后才报 `converged`。
 
-### Pixi 环境内的 LSP 与图形后端
+装配校准：
 
-`python-lsp-server` 安装在同一个 Pixi 环境。项目 `.omp/lsp.json` 通过 `pixi run ... pylsp` 启动服务，Jedi 指向 `simulation/.pixi/envs/default/bin/python`，并加入 `simulation` 模块路径。已实际验证 `pinocchio` 定义解析到该环境的 `site-packages`，并能查询控制/估计模块的运动学引用。配置中的绝对路径对应当前工作目录，移动工程后应同步更新。
+- 操作者把手指放到可重复参考姿态并保持静止。
+- 先估陀螺零偏，再从 ID0 图像初始化相机。
+- J1～J4 逐轴执行 `+3,-3,-3,+3` 组脉冲，每组 3 个 12ms 脉冲，脉冲后静置 120ms。
+- 每轴最大偏离 1.5°，最小有效激励 0.3°，累计通电预算 180ms。
+- 用 imu_j4 陀螺和 Pinocchio 关节轴校验，联合多帧角点拟合相机六维外参和标记安装修正。
+- 校准文件默认 `simulation/results/calibrate/calibration.json`。
 
-交互窗口通过 Pixi activation 中的 `PYGLFW_LIBRARY_VARIANT=x11` 使用 X11/XWayland，这是 [pyGLFW 的官方后端选择方式](https://github.com/FlorianRhiem/pyGLFW#linux)；离屏评估使用 EGL。查看器关闭会等待 MuJoCo 3.17 原生渲染对象完成销毁，再让解释器退出，避免 GLFW 清理与后台交换帧竞争。
+### 6.5 电机接线辨识
+
+目的：只凭真实渲染像素和带噪 IMU 包，求每个原始电气通道驱动的逻辑关节（四选一置换）和极性。
+
+- 必须先声明参考姿态 `--reference-pose-deg`；参考姿态要有关节范围内的双侧余量。
+- 逐通道发 3 个 12ms 正向脉冲 + 3 个负向回程脉冲，每次后静置 120ms。
+- 分类依据是全链角点位移与四种关节假设的投影残差；陀螺只做偏离/回程监督，不参与分类。
+- 结果档案 `finger-motor-mapping-1`，带 `source="simulation"`。
+- 仿真真值示例：`joint_to_channel=[1,3,0,2]`，`direction_signs=[1,1,-1,-1]`。
+
+| 门限 | 值 |
+|---|---:|
+| `stationary_s` / `pulse_s` / `pulse_count` / `settle_s` | 0.3s / 12ms / 3 / 120ms |
+| `max_excursion_deg` | 1.5° |
+| `min_excitation_deg` | 0.3° |
+| `max_on_time_per_channel_s` | 0.10s |
+| `required_good_frames` | 3 |
+| `max_fit_rmse_px` | 0.25px |
+| `min_candidate_margin_px` | 0.06px |
+| 相机观测年龄 | 150ms |
+| 陀螺新鲜度 | 20ms |
+
+### 6.6 仿真已验证结果
+
+| 场景 | 结果 |
+|---|---|
+| 40ms 单脉冲 / 提前取消 | J1 约 0.688° / 0.344°；到期/取消后驱动为零 |
+| 默认闭环 / 目标换向 | 到达目标；反向约 15.368s 再收敛 |
+| 动作中 STOP | 0.450s 取消 0.480s 到期脉冲；累计通电 0.210s |
+| 黑屏 0.1～0.6s | 0.100s 取消脉冲；恢复健康帧后继续并收敛 |
+| 微动校准（种子 20261026） | 203 帧；四轴最大偏离 0.6193°；每轴通电 144ms |
+| 4×IMU 校准闭环 | 估计 RMSE `[0.05,0.154,0.103,0.329]°`；TCP 0.395mm；16 脉冲；遮挡 90 帧 `predicted` |
+| 辨识 `identify-motors` | 恢复 `[1,3,0,2]` / `[1,1,-1,-1]`，与真值一致 |
+| `demo-mapped` | 辨识→校准→闭环 exit 0；重投影 1.185→0.175px；目标收敛 |
+| 原生查看器 | 显示 CAD/标记；终端目标可再次收敛；15s 自动关闭 |
+
+仿真回归入口：`pixi run --manifest-path simulation/pixi.toml test-scene`；测试文件在 `simulation/tests/`。
+
+## 7. 相机
+
+### 7.1 当前：Jetson CSI（192.168.123.27）
+
+- 登录 `wyyyz@192.168.123.27`，L4T 32.7.6。
+- CSI `/dev/video0`，IMX219。
+- GStreamer 有 `nvarguscamerasrc`、`nvvidconv`、`jpegenc`、`nvv4l2h264enc`、`matroskamux`、`tcpserversink`。
+- Jetson OpenCV 没有 `cv2.aruco`；实物标记检测未接入闭环。
+- 默认固定 `sensor-mode=4`（1280x720@30）；不指定会误选 mode 5（720p@120）。
+
+推流：
+
+```bash
+scp simulation/scripts/stream_jetson.sh simulation/scripts/capture_jetson.sh wyyyz@192.168.123.27:/home/wyyyz/
+
+ssh -tt wyyyz@192.168.123.27 'bash /home/wyyyz/stream_jetson.sh --test-pattern'
+ssh -tt wyyyz@192.168.123.27 'bash /home/wyyyz/stream_jetson.sh'
+ssh -tt wyyyz@192.168.123.27 'bash /home/wyyyz/stream_jetson.sh --max-resolution'
+```
+
+本机接收：
+
+```bash
+# 终端1：SSH 隧道
+ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 wyyyz@192.168.123.27
+
+# 终端2：在 simulation/ 目录接收
+cd simulation
+pixi run python -m finger_sim.jetson_camera --frames 60 --save /tmp/jetson-last-frame.png
+ffplay tcp://127.0.0.1:8081
+```
+
+拍照：
+
+```bash
+ssh wyyyz@192.168.123.27 'bash /home/wyyyz/capture_jetson.sh /home/wyyyz/finger-jetson-camera.jpg'
+scp wyyyz@192.168.123.27:/home/wyyyz/finger-jetson-camera.jpg /tmp/
+```
+
+已实测：720p 测试图案和最大分辨率 3264x2464 推流端到端成功；720p 60 帧、8MP 42 帧。接收端 PTS 不是曝光时刻，不能当控制新鲜度门。当前实拍镜头对着天花板，尚未标定内参/对准手指。
+
+### 7.2 历史：平板 scrcpy（非当前路径）
+
+`simulation/finger_sim/tablet_camera.py` 和 `simulation/scripts/setup_scrcpy.sh` 保留作历史记录：ADB + scrcpy v5.0.1 + Matroska FIFO + PyAV 最新帧槽。
+
+```bash
+bash simulation/scripts/setup_scrcpy.sh
+cd simulation
+pixi run python -m finger_sim.tablet_camera inspect --json results/tablet-camera-inspect.json
+pixi run python -m finger_sim.tablet_camera capture --output /tmp/tablet-cam --seconds 5
+```
+
+该路径未接入闭环，当前不再使用。
+
+## 8. 测试
+
+```bash
+# native C++ 逻辑测试（远程）
+python3 tools/fingerctl.py remote-test
+
+# 仿真场景测试
+pixi run --manifest-path simulation/pixi.toml test-scene
+```
+
+native 套件：`test_motion`、`test_tb6612map`、`test_imu_codec`、`test_protocol`、`test_linereader`；最近一次 51 项全部通过。
+
+## 9. 当前限制
+
+- 实物闭环未接通；闭环、校准、辨识的数值结果都来自 MuJoCo 仿真。
+- GPIO17/18 是完整固件的 M2 IN2 / M4 PWM，不能与 `mpu6050_test` 同时使用。
+- TCA9548A 通道↔关节、电机 M1～M4↔关节、机械零位、方向都未在实物上标定。
+- 仿真未辨识质量、惯量、摩擦、回差、减速比、机械限位；J1/J3/J4 ±35°、J2 ±20° 只是软件探索范围。
+- Jetson 相机未标定内参，未对准手指，Jetson OpenCV 无 ArUco。
+- `fingerctl flash` 的镜像布局固定为 16MB/N16R8；N8R8 需要改 `FLASH_SIZE`/分区或用 esptool 显式指定 8MB。
+- Pixi 锁定 `linux-64`；未验证老版 Jetson Nano ARM/JetPack。
 
 ## 主程序定版：IMU＋电机，摄像头可选
 

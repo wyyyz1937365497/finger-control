@@ -15,6 +15,18 @@ Optional startup calibration (``--calibrate``) runs a bounded micro-motion
 goal phase starts WITHOUT resetting physics; ``--seconds`` and
 ``--schedule`` times are relative to the goal-phase start.
 
+Optional motor-mapping discovery (``--identify-motors``) runs FIRST (before
+any mount calibration): a ``MotorIdentificationSession`` probes each RAW
+electrical channel with short pulses and infers the joint<->channel
+permutation plus polarity from rendered pixels + gyro only.  The runner
+never feeds it plant wiring truth (``--plant-channel-joints`` /
+``--plant-direction-signs`` only shape the simulated plant).  The learned
+``MotorMapping`` is applied by replacing ``pulse_control.direction_signs``
+(once, in logical joint slots) and routing every calibration/goal drive
+vector through ``route_joint_drives`` (permutation only).  ``--motor-mapping
+PATH`` loads a persisted profile instead of identifying; with neither flag
+the identity mapping preserves the legacy behavior exactly.
+
 Virtual only.  No serial port, no pyserial, no hardware action anywhere; the
 reference dynamics (motor torque, damping, gravity compensation) are NOT
 identified worm-drive dynamics.
@@ -27,11 +39,15 @@ Examples:
     python -m finger_sim.run --headless --schedule sched.json
     python -m finger_sim.run --headless --calibrate --reference-pose-deg 0 0 0 0 \
         --perturb-mounts --output results/calibrated
+    python -m finger_sim.run --headless --identify-motors --identify-only \
+        --reference-pose-deg 0 0 0 0 --plant-channel-joints 2 0 3 1 \
+        --plant-direction-signs -1 1 -1 1 --output results/identify-motors
 
 Exit codes: 0 converged / explicitly stopped; 2 estimation failure; 3 model
 inconsistency; 4 infeasible TCP IK; 5 goal unreached (timeout or duration
 elapsed without convergence); 6 calibration failed or rejected; 7 user
-target rejected as out of range.
+target rejected as out of range; 8 motor identification/profile failure
+(no goal phase runs).
 """
 
 from __future__ import annotations
@@ -62,6 +78,7 @@ from .calibration import (CalibrationSession, apply_simulated_mount_errors)
 from .control import Observation, PositionIK, PulseController
 from .kinematics import Kinematics
 from .model import build_model
+from .motor_mapping import MotorIdentificationSession, MotorMapping
 
 DEFAULT_SECONDS = 20.0
 DEFAULT_TARGET_DEG = (6.0, -6.0, 6.0, 6.0)
@@ -69,6 +86,7 @@ DEFAULT_CAMERA_HZ = 30.0
 DEFAULT_SEED = 20261026
 EXIT_OK, EXIT_ESTIMATION, EXIT_MODEL, EXIT_IK = 0, 2, 3, 4
 EXIT_UNREACHED, EXIT_CALIBRATION, EXIT_INVALID_TARGET = 5, 6, 7
+EXIT_MOTOR_MAPPING = 8
 
 TRACE_COLUMNS = (
     ["t_s", "goal_rel_s", "occluded"]
@@ -92,6 +110,19 @@ class CalibrationStageError(RuntimeError):
         self.reason = reason
         self.snapshot = snapshot
         self.stage = stage
+
+
+class MotorMappingStageError(RuntimeError):
+    """Motor-mapping discovery/load failed; no profile exists, no goal phase."""
+
+    def __init__(self, reason, snapshot, stage, keeper=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.snapshot = snapshot
+        self.stage = stage
+        self.keeper = keeper
+        self.input_frames = None      # filled by the caller when saved
+        self.events_journal = None
 
 
 def log(*parts):
@@ -183,6 +214,33 @@ def parse_args(argv=None):
                      metavar=("R", "P", "Y"),
                      help="override the injected camera rotation (deg); "
                           "requires --perturb-mounts")
+    mapping = p.add_argument_group("motor mapping (electrical wiring discovery)")
+    mapping.add_argument("--identify-motors", action="store_true",
+                         help="run MotorIdentificationSession discovery on RAW "
+                              "electrical channels BEFORE any mount calibration; "
+                              "pixels + gyro only, no plant wiring truth")
+    mapping.add_argument("--identify-only", action="store_true",
+                         help="with --identify-motors: stop after the mapping "
+                              "stage (no mount calibration, no goal phase)")
+    mapping.add_argument("--save-motor-mapping", default=None, metavar="PATH",
+                         help="where to store the identified mapping profile "
+                              "(default <output>/motor_mapping.json)")
+    mapping.add_argument("--motor-mapping", default=None, metavar="PATH",
+                         help="load a persisted motor-mapping profile instead "
+                              "of identifying; mutually exclusive with "
+                              "--identify-motors")
+    mapping.add_argument("--plant-channel-joints", nargs=4, type=int, default=None,
+                         metavar=("C0", "C1", "C2", "C3"),
+                         help="EVALUATOR-ONLY plant truth: zero-based joint "
+                              "index each raw electrical channel drives, BY "
+                              "CHANNEL; injected into the simulated plant "
+                              "only, never passed to the identification "
+                              "session (default 0 1 2 3 identity plant)")
+    mapping.add_argument("--plant-direction-signs", nargs=4, type=int, default=None,
+                         metavar=("S0", "S1", "S2", "S3"),
+                         help="EVALUATOR-ONLY plant truth: electrical "
+                              "polarity of each raw channel, BY CHANNEL "
+                              "(+1/-1; default 1 1 1 1 identity plant)")
     args = p.parse_args(argv)
 
     if args.target_deg is not None and args.tcp_target is not None:
@@ -197,15 +255,51 @@ def parse_args(argv=None):
                 "assume an arbitrary pose")
     if args.calibrate and args.calibration:
         p.error("--calibrate and --calibration are mutually exclusive")
+    if args.identify_only and not args.identify_motors:
+        p.error("--identify-only requires --identify-motors")
+    if args.identify_motors and args.motor_mapping:
+        p.error("--identify-motors and --motor-mapping are mutually exclusive")
+    if args.identify_motors and args.reference_pose_deg is None:
+        p.error("--identify-motors requires an explicit --reference-pose-deg "
+                "(the declared repeatable reference pose the probes return "
+                "to); refusing to assume an arbitrary pose")
     for flag in ("camera_offset_m", "camera_rotation_deg"):
         if getattr(args, flag) is not None and not args.perturb_mounts:
             p.error(f"--{flag.replace('_', '-')} requires --perturb-mounts")
+    args.plant_truth = validate_plant_truth(
+        args.plant_channel_joints, args.plant_direction_signs, p)
     if args.schedule is not None:
         args.schedule_entries = load_schedule(Path(args.schedule), p)
     else:
         args.schedule_entries = []
     args.headless = args.headless or not args.viewer
     return args
+
+
+def validate_plant_truth(channel_joints, channel_signs, parser):
+    """CLI plant-wiring truth (evaluator-only): channel -> joint actuator.
+
+    ``channel_joints[c]`` is the zero-based joint index that raw electrical
+    channel ``c`` physically drives; ``channel_signs[c]`` is the electrical
+    polarity of channel ``c`` (+1/-1).  These shape ONLY the simulated plant
+    ctrl write; they are never passed to the identification session or any
+    controller.  Defaults preserve the identity reference plant.
+    """
+    joints = ([0, 1, 2, 3] if channel_joints is None
+              else [int(v) for v in channel_joints])
+    signs = ([1, 1, 1, 1] if channel_signs is None
+             else [int(v) for v in channel_signs])
+    if sorted(joints) != [0, 1, 2, 3]:
+        parser.error(f"--plant-channel-joints must be a permutation of "
+                     f"0 1 2 3 (BY CHANNEL), got {joints}")
+    if any(s not in (1, -1) for s in signs):
+        parser.error(f"--plant-direction-signs must be four +1/-1 values "
+                     f"(BY CHANNEL), got {signs}")
+    return {"channel_to_joint": joints, "channel_direction_signs": signs,
+            "note": ("evaluator-only hidden plant wiring; MJCF motor gear "
+                     "retains the physical joint sign, the channel polarity "
+                     "is injected at the ctrl write; NEVER passed to "
+                     "MotorIdentificationSession or any controller")}
 
 
 def load_schedule(path, parser):
@@ -267,19 +361,99 @@ def manifest_tcp(manifest):
             np.asarray(mneed(tcp, "T_link4_tcp", "tcp"), dtype=float))
 
 
-def manifest_imu(manifest, scene):
-    imu = mneed(manifest, "imu", "IMU definition")
-    noise = imu.get("noise") or {}
-    scene_imu = scene.get("imu", {})
-    return {
-        "gyro_sensor": imu.get("gyro_sensor", "tip_gyro"),
-        "accel_sensor": imu.get("accel_sensor", "tip_accel"),
-        "site_name": imu.get("site_name", "tip_imu"),
-        "gyro_std_rad_s": float(noise.get(
-            "gyro_std_rad_s", scene_imu.get("gyro_noise_std_rad_s", 0.0))),
-        "accel_std_m_s2": float(noise.get(
-            "accel_std_m_s2", scene_imu.get("accel_noise_std_m_s2", 0.0))),
-    }
+def manifest_imus(manifest):
+    """The 4 per-joint 6-axis IMUs, from the manifest ONLY (no scene fallback).
+
+    Each returned entry: name/joint/body/site_name, body<-sensor
+    ``T_body_sensor``, flat ``gyro_noise_std_rad_s`` / ``accel_noise_std_m_s2``
+    and MuJoCo ``sensor_names`` {gyro, accel}.  The ``imu_j4`` tip entry keeps
+    the historical micro-motion calibration semantics; on the real rig the
+    PCA/TCA9548A channel -> joint assignment is UNKNOWN until identified --
+    imu_jN names are simulation labels, not calibrated hardware facts.
+    """
+    imus = mneed(manifest, "imus", "IMU definitions")
+    if not isinstance(imus, list) or len(imus) != 4:
+        fail(EXIT_MODEL, f"{EXIT_MODEL}: manifest['imus'] must list exactly 4 "
+                         "per-joint IMUs (imu_j1..imu_j4)")
+    out = []
+    for k, imu in enumerate(imus):
+        if not isinstance(imu, dict):
+            fail(EXIT_MODEL, f"{EXIT_MODEL}: manifest['imus'][{k}] is not an object")
+        name = str(imu.get("name"))
+        names = imu.get("sensor_names") or {}
+        for key in ("joint", "body", "site_name", "T_body_sensor",
+                    "gyro_noise_std_rad_s", "accel_noise_std_m_s2"):
+            if key not in imu:
+                fail(EXIT_MODEL, f"{EXIT_MODEL}: manifest['imus'][{k}] ({name}) "
+                                 f"is missing '{key}'")
+        for key in ("gyro", "accel"):
+            if not names.get(key):
+                fail(EXIT_MODEL, f"{EXIT_MODEL}: manifest['imus'][{k}] ({name}) "
+                                 "is missing sensor_names['" + key + "']")
+        T = np.asarray(imu["T_body_sensor"], dtype=float)
+        if T.shape != (4, 4) or not np.all(np.isfinite(T)):
+            fail(EXIT_MODEL, f"{EXIT_MODEL}: manifest['imus'][{k}] ({name}) "
+                             "T_body_sensor must be a finite 4x4")
+        out.append({
+            "name": name,
+            "joint": str(imu["joint"]),
+            "body": str(imu["body"]),
+            "site_name": str(imu["site_name"]),
+            "T_body_sensor": T,
+            "gyro_sensor": str(names["gyro"]),
+            "accel_sensor": str(names["accel"]),
+            "gyro_std_rad_s": float(imu["gyro_noise_std_rad_s"]),
+            "accel_std_m_s2": float(imu["accel_noise_std_m_s2"]),
+        })
+    got = [e["name"] for e in out]
+    if sorted(got) != ["imu_j1", "imu_j2", "imu_j3", "imu_j4"]:
+        fail(EXIT_MODEL, f"{EXIT_MODEL}: manifest['imus'] must be named "
+                         f"imu_j1..imu_j4, got {got}")
+    return out
+
+
+def imu_sensor_channels(model, imus):
+    """Resolve every IMU's MuJoCo gyro/accel sensor channels; fail fast."""
+    import mujoco
+
+    channels = {}
+    for imu in imus:
+        ch = {}
+        for key in ("gyro_sensor", "accel_sensor"):
+            sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, imu[key])
+            if sid < 0:
+                fail(EXIT_MODEL, f"{EXIT_MODEL}: MJCF has no sensor '{imu[key]}' "
+                                 f"(IMU {imu['name']}; model/manifest contract "
+                                 "violated)")
+            ch[key] = (sid, int(model.sensor_adr[sid]), int(model.sensor_dim[sid]))
+        channels[imu["name"]] = ch
+    return channels
+
+
+def noisy_imu_packets(data, imus, imu_channels, rng, t_s):
+    """Per-IMU measurement packets: real MuJoCo sensordata + seeded noise.
+
+    The ONLY measurement path in the runner: each packet reads that IMU's
+    own gyro/accel sensor channels; qpos/qvel/site poses never enter the
+    packets.  Timestamps are the simulation sample time ``t_s`` -- the same
+    clock the controller, sessions and estimator run on -- so a stale or
+    replayed packet is detectable downstream instead of polluting state.
+    """
+    packets = {}
+    for imu in imus:
+        ch = imu_channels[imu["name"]]
+        adr_g, dim_g = ch["gyro_sensor"][1:]
+        adr_a, dim_a = ch["accel_sensor"][1:]
+        gyro = np.asarray(data.sensordata[adr_g:adr_g + dim_g], dtype=float).copy()
+        accel = np.asarray(data.sensordata[adr_a:adr_a + dim_a], dtype=float).copy()
+        packets[imu["name"]] = {
+            "gyro_sensor_rad_s":
+                gyro + rng.normal(0.0, imu["gyro_std_rad_s"], gyro.shape[0]),
+            "accel_sensor_m_s2":
+                accel + rng.normal(0.0, imu["accel_std_m_s2"], accel.shape[0]),
+            "timestamp_s": float(t_s),
+        }
+    return packets
 
 
 def manifest_camera(manifest):
@@ -346,14 +520,9 @@ def resolve_objects(model, manifest, scene):
     info["actuators"] = np.asarray(actuators, dtype=int)
     info["qpos_adr"] = np.asarray(qpos_adr, dtype=int)
 
-    imu = manifest_imu(manifest, scene)
-    sensors = {}
-    for key in ("gyro_sensor", "accel_sensor"):
-        sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, imu[key])
-        if sid < 0:
-            fail(EXIT_MODEL, f"{EXIT_MODEL}: MJCF has no sensor '{imu[key]}'")
-        sensors[key] = (sid, int(model.sensor_adr[sid]), int(model.sensor_dim[sid]))
-    info["sensors"] = sensors
+    imus = manifest_imus(manifest)
+    info["imus"] = imus
+    info["imu_sensors"] = imu_sensor_channels(model, imus)
 
     tcp_site, T_link4_tcp = manifest_tcp(manifest)
     info["tcp_site_name"] = tcp_site
@@ -562,7 +731,7 @@ class PulseEngine:
     """
 
     def __init__(self, manifest, scene, model, data, mj, obj_info, args,
-                 estimator, rng):
+                 estimator, rng, mapping, plant):
         self.manifest, self.scene, self.model, self.data, self.mj = \
             manifest, scene, model, data, mj
         self.obj_info = obj_info
@@ -570,9 +739,11 @@ class PulseEngine:
         self.ranges_rad = _control.joint_ranges_rad(manifest)
         self.controller = PulseController(manifest, pulse_config(scene))
         self.drive_torque = drive_torque_of(scene)
+        self.mapping = mapping
+        self.plant = plant
         self.estimator = estimator
         self.camera = manifest_camera(manifest)
-        self.imu = manifest_imu(manifest, scene)
+        self.imus = manifest_imus(manifest)
         self.rng = rng
         self.physics_dt = float(model.opt.timestep)
         self.camera_dt = 1.0 / args.camera_hz
@@ -618,13 +789,22 @@ class PulseEngine:
         log(f"[goal] stop requested ({reason}) at t={now_abs_s:.3f} s")
 
     def physics_step(self):
-        """One physics tick: controller tick, ctrl write, mj_step."""
+        """One physics tick: controller tick, ctrl write, mj_step.
+
+        The controller emits LOGICAL-slot electrical-signed drives (learned
+        ``pulse_control.direction_signs`` applied exactly once inside the
+        controller); ``route_joint_drives`` only permutes them to raw
+        electrical channels, and the hidden plant truth maps channel ->
+        actuator.  Identity mapping + identity plant == legacy behavior.
+        """
         t = self.data.time
         self.controller.tick(t, self.pending)
         self.pending = None
         self._watch_pulses(t)
-        self.data.ctrl[self.actuators] = (self.controller.scheduler.directions
-                                          * self.drive_torque)
+        write_plant_ctrl(self.data, self.actuators,
+                         self.mapping.route_joint_drives(
+                             self.controller.scheduler.directions),
+                         self.plant, self.drive_torque)
         self.mj.mj_step(self.model, self.data)
         if self.pulse_watch["active"] is not None:
             actual_step_s = float(self.data.time) - t
@@ -658,14 +838,9 @@ class PulseEngine:
         img = cv2.cvtColor(renderer.render(), cv2.COLOR_RGB2BGR)
         img_est = np.zeros_like(img) if occluded else img
 
-        adr_g, dim_g = self.obj_info["sensors"]["gyro_sensor"][1:]
-        adr_a, dim_a = self.obj_info["sensors"]["accel_sensor"][1:]
-        gyro = self.data.sensordata[adr_g:adr_g + dim_g].copy()
-        accel = self.data.sensordata[adr_a:adr_a + dim_a].copy()
-        gyro_n = gyro + self.rng.normal(0.0, self.imu["gyro_std_rad_s"], 3)
-        accel_n = accel + self.rng.normal(0.0, self.imu["accel_std_m_s2"], 3)
-
-        result = self.estimator.update(img_est, gyro_n, accel_n, t_s)
+        packets = noisy_imu_packets(self.data, self.imus,
+                                    self.obj_info["imu_sensors"], self.rng, t_s)
+        result = self.estimator.update(img_est, packets, t_s)
         self.pending = Observation(
             q_rad=np.asarray(result["q_rad"], dtype=float),
             qdot_rad_s=np.asarray(result["qdot_rad_s"], dtype=float),
@@ -696,6 +871,14 @@ class PulseEngine:
                 record.setdefault("source", source_name)
                 record.setdefault("time_abs_s",
                                   round(float(self.data.time), 6))
+                if "motor" in record:
+                    # Scheduler motors stay in LOGICAL joint slots for
+                    # control/calibration; append the raw electrical channel
+                    # (one-based ESP M = channel + 1) for unambiguous logs.
+                    record.setdefault("index_space", "logical_joint")
+                    ch = int(self.mapping.joint_to_channel[int(record["motor"])])
+                    record.setdefault("electrical_channel", ch)
+                    record.setdefault("esp_channel_one_based", ch + 1)
                 new.append(record)
                 cursor += 1
             self.event_cursor[source_name] = cursor
@@ -828,8 +1011,83 @@ def print_events(events):
 
 
 # --------------------------------------------------------------------------
-# calibration stage (Runner integration of CalibrationSession)
+# motor mapping: plant write + routing + event annotation
 # --------------------------------------------------------------------------
+
+def write_plant_ctrl(data, actuators, channel_drives, plant, drive_torque):
+    """Write RAW electrical channel drives into the MJCF actuator slots.
+
+    ``channel_drives[c]`` is the electrical-signed command on raw channel
+    ``c`` (already sign-multiplied upstream: controller/calibration in
+    LOGICAL slots via ``pulse_control.direction_signs``, discovery directly
+    on channels).  The hidden plant truth maps channel -> joint actuator
+    (``channel_to_joint``) and injects the channel polarity; the MJCF motor
+    gear retains the physical joint sign.  With the identity plant and the
+    identity mapping this is exactly ``ctrl[actuators] = directions *
+    drive_torque`` (legacy behavior).
+    """
+    c2j = plant["channel_to_joint"]
+    csign = plant["channel_direction_signs"]
+    for c in range(4):
+        j = int(c2j[c])
+        data.ctrl[actuators[j]] = (float(channel_drives[c])
+                                   * float(csign[c]) * float(drive_torque[j]))
+
+
+def annotate_motor_events(events, index_space, joint_to_channel=None):
+    """Tag motor indices so command logs cannot be misread across mappings.
+
+    ``index_space`` is ``'logical_joint'`` (controller/calibration scheduler
+    slots, J1..J4 zero-based) or ``'electrical_channel_zero_based'``
+    (discovery scheduler).  The zero-based raw ``electrical_channel`` and
+    the one-based ``esp_channel_one_based`` (ESP M = channel + 1) are
+    appended so users can never mistake a command's motor slot for the wire
+    channel after a permutation.  Mutates dicts in place.
+    """
+    for ev in events or []:
+        if not isinstance(ev, dict) or "motor" not in ev:
+            continue
+        m = int(ev["motor"])
+        ev["index_space"] = index_space
+        if index_space == "logical_joint" and joint_to_channel is not None:
+            ch = int(joint_to_channel[m])
+        else:
+            ch = m
+        ev["electrical_channel"] = ch
+        ev["esp_channel_one_based"] = ch + 1
+    return events
+
+
+def mapping_truth_agreement(mapping, plant):
+    """Independent evaluator-only comparison vs the injected plant wiring.
+
+    Truth: channel ``c`` drives joint ``channel_to_joint[c]`` and +1
+    electrical on channel ``c`` moves that joint by
+    ``channel_direction_signs[c]``.  The inferred mapping agrees when
+    ``joint_to_channel`` inverts the truth permutation and the learned
+    logical signs equal the channel polarity seen through it.  This truth
+    NEVER entered the identification session; it is report-only evidence.
+    """
+    c2j = [int(v) for v in plant["channel_to_joint"]]
+    csign = [int(v) for v in plant["channel_direction_signs"]]
+    truth_j2c = [0] * 4
+    for c, j in enumerate(c2j):
+        truth_j2c[j] = c
+    truth_signs = [csign[truth_j2c[j]] for j in range(4)]
+    inferred_j2c = [int(v) for v in mapping.joint_to_channel]
+    inferred_signs = [int(v) for v in mapping.direction_signs]
+    return {
+        "agrees": bool(inferred_j2c == truth_j2c and inferred_signs == truth_signs),
+        "permutation_agrees": bool(inferred_j2c == truth_j2c),
+        "signs_agree": bool(inferred_signs == truth_signs),
+        "truth_joint_to_channel": truth_j2c,
+        "truth_direction_signs_logical": truth_signs,
+        "inferred_joint_to_channel": inferred_j2c,
+        "inferred_direction_signs_logical": inferred_signs,
+        "note": ("independent evaluator comparison against --plant-* truth; "
+                 "the identification session never saw these values"),
+    }
+
 
 def calibration_watchdog_s(scene):
     cal = scene.get("calibration") or {}
@@ -842,11 +1100,16 @@ def calibration_watchdog_s(scene):
 
 
 def run_calibration_stage(args, manifest, scene, model, data, mj, obj_info,
-                          rng, renderer, on_frame=None):
+                          rng, renderer, mapping, plant, on_frame=None):
     """Bounded micro-motion identification stage on the shared clock.
 
     Controls ONLY the session's probe pulses; no goal controller exists yet.
-    Ctrl is zeroed in finally even on failure.  Never touches qpos.
+    ``scene`` must already carry the learned ``pulse_control.direction_signs``
+    (``mapping.apply_scene``); the session multiplies them once in LOGICAL
+    joint slots and the runner routes the result through
+    ``mapping.route_joint_drives`` (permutation only) into the plant's
+    channel->actuator truth.  Ctrl is zeroed in finally even on failure.
+    Never touches qpos.
     """
     ref_deg = np.asarray(args.reference_pose_deg, dtype=float)
     direction_signs = np.asarray(pulse_config(scene)["direction_signs"],
@@ -856,9 +1119,7 @@ def run_calibration_stage(args, manifest, scene, model, data, mj, obj_info,
     drive_torque = drive_torque_of(scene)
     camera = manifest_camera(manifest)
     camera_dt = 1.0 / args.camera_hz
-    adr_g, dim_g = obj_info["sensors"]["gyro_sensor"][1:]
-    gyro_std = float(manifest["imu"]["noise"]["gyro_std_rad_s"])
-
+    imus = manifest_imus(manifest)
     stage = {"start_abs_s": None, "end_abs_s": None, "frames": 0,
              "watchdog_cap_s": None, "reference_pose_deg": ref_deg.tolist()}
     cap_s = calibration_watchdog_s(scene)
@@ -889,11 +1150,13 @@ def run_calibration_stage(args, manifest, scene, model, data, mj, obj_info,
         next_cam_t = t0 + camera_dt
         while not session.done and session.failed_reason is None:
             t = float(data.time)
-            gyro = data.sensordata[adr_g:adr_g + dim_g] + rng.normal(0., gyro_std, dim_g)
-            session.observe_imu(gyro, t)
+            session.observe_imu(
+                noisy_imu_packets(data, imus, obj_info["imu_sensors"], rng, t), t)
             session.tick(t)
-            data.ctrl[obj_info["actuators"]] = (session.scheduler.directions
-                                                * drive_torque)
+            write_plant_ctrl(data, obj_info["actuators"],
+                             mapping.route_joint_drives(
+                                 session.scheduler.directions),
+                             plant, drive_torque)
             driving = np.abs(data.ctrl[obj_info["actuators"]]) > 0
             mj.mj_step(model, data)
             # evaluator truth sampling (report only)
@@ -988,6 +1251,372 @@ def save_profile(profile, path):
 
 
 # --------------------------------------------------------------------------
+# motor mapping stage (Runner integration of MotorIdentificationSession)
+# --------------------------------------------------------------------------
+
+def run_motor_identification_stage(args, manifest, scene, model, data, mj,
+                                   obj_info, rng, renderer, plant,
+                                   on_frame=None, poll_control=None):
+    """Discovery of the channel->joint wiring on RAW electrical channels.
+
+    The session sees rendered pixels + noisy sensor-frame gyro only, stamped
+    with the same absolute ``data.time`` clock; its PulseScheduler works in
+    RAW electrical channel slots and BYPASSES any saved/manual mapping.  The
+    hidden ``--plant-*`` truth shapes only the ctrl write.  Stop/quit/
+    viewer-close are polled EVERY physics step and abort the session
+    immediately (latched failure, no resume).  Physics is never reset and
+    the stage returns the actual estimator input frames for the artifacts.
+    """
+    ref_deg = np.asarray(args.reference_pose_deg, dtype=float)
+    stage = {"start_abs_s": None, "end_abs_s": None, "frames": 0,
+             "watchdog_cap_s": None, "reference_pose_deg": ref_deg.tolist(),
+             "index_space": "electrical_channel_zero_based",
+             "stop_requests": [], "events": []}
+    # Evaluator-only safety truth (report only, NEVER passed to the session):
+    # per-channel driven time, joint excursion and contacts of the probes.
+    truth = {
+        "q_start_rad": None,
+        "max_excursion_rad": np.zeros(4),
+        "max_contacts": 0,
+        "per_joint_on_time_s": [0.0] * 4,
+        "_on_run_s": [0.0] * 4,
+    }
+    keeper = FrameKeeper(mid_target_s=2.0)
+    event_cursor = 0
+    abort_reason = None
+    # Session construction validates the reference pose and the scene config;
+    # a rejection is a stage failure (exit 8 + report + artifacts), never a
+    # raw traceback. The original reason is retained verbatim.
+    try:
+        session = MotorIdentificationSession(manifest, scene,
+                                             np.deg2rad(ref_deg))
+    except (ValueError, TypeError, KeyError, RuntimeError) as exc:
+        raise MotorMappingStageError(
+            f"identification setup rejected: {exc}", None, stage,
+            keeper) from exc
+    keeper.mid_target = float(session.expected_duration_s) / 2.0
+    cap_s = float(session.expected_duration_s) + 5.0
+    stage["watchdog_cap_s"] = cap_s
+    drive_torque = drive_torque_of(scene)
+    camera = manifest_camera(manifest)
+    camera_dt = 1.0 / args.camera_hz
+    imus = manifest_imus(manifest)
+    # stdout budget for raw pulse lifecycle lines (subprocess drivers inject
+    # STOP mid-pulse by reading these, not by timing guesses)
+    printed_pulse_events = {"n": 0}
+    sched_event_cursor = {"n": 0}
+
+    def drain_session_events():
+        nonlocal event_cursor
+        # 1) identification-session semantic events (e.g.
+        #    event='pulse_start'/'pulse_expired'); journal copies only.
+        while event_cursor < len(session.events):
+            ev = session.events[event_cursor]
+            record = dict(ev) if isinstance(ev, dict) else {"event": ev}
+            record.setdefault("source", "identification")
+            # Logging-boundary annotation on COPIES only; the session's own
+            # event list is never mutated.  Channel-keyed records get the
+            # explicit index-space keys (motor/channel both = raw channel).
+            if "motor" in record:
+                record.setdefault("index_space",
+                                  "electrical_channel_zero_based")
+                ch = int(record["motor"])
+                record.setdefault("electrical_channel", ch)
+                record.setdefault("esp_channel_one_based", ch + 1)
+            elif "channel" in record:
+                record.setdefault("index_space",
+                                  "electrical_channel_zero_based")
+                record.setdefault("electrical_channel", int(record["channel"]))
+                record.setdefault("esp_channel_one_based",
+                                  int(record["channel"]) + 1)
+            stage["events"].append(record)
+            event_cursor += 1
+        # 2) raw PulseScheduler audit: the ACTUAL start/expire/cancel dicts
+        #    (real pulses, real cancels -- e.g. reason=user_stop on abort).
+        #    These are the lines printed for mid-pulse STOP injection.
+        sched_events = session.scheduler.events
+        while sched_event_cursor["n"] < len(sched_events):
+            ev = sched_events[sched_event_cursor["n"]]
+            record = dict(ev) if isinstance(ev, dict) else {"event": ev}
+            record.setdefault("source", "scheduler")
+            if "motor" in record:
+                record.setdefault("index_space",
+                                  "electrical_channel_zero_based")
+                ch = int(record["motor"])
+                record.setdefault("electrical_channel", ch)
+                record.setdefault("esp_channel_one_based", ch + 1)
+            elif "channel" in record:
+                record.setdefault("index_space",
+                                  "electrical_channel_zero_based")
+                record.setdefault("electrical_channel", int(record["channel"]))
+                record.setdefault("esp_channel_one_based",
+                                  int(record["channel"]) + 1)
+            stage["events"].append(record)
+            if (record.get("type") in ("start", "expire", "cancel")
+                    and printed_pulse_events["n"] < 48):
+                printed_pulse_events["n"] += 1
+                log(f"[identify-pulse] {json.dumps(record, default=str)}")
+            sched_event_cursor["n"] += 1
+
+    try:
+        mj.mj_forward(model, data)
+        t0 = float(data.time)
+        stage["start_abs_s"] = t0
+        truth["q_start_rad"] = data.qpos[obj_info["qpos_adr"]].copy()
+        renderer.update_scene(data, camera=camera["name"])
+        img = cv2.cvtColor(renderer.render(), cv2.COLOR_RGB2BGR)
+        keeper.update(t0, img, None)
+        session.observe_image(img, t0)
+        stage["frames"] += 1
+        # Stable stdout sync point for drivers: session armed, initial frame
+        # consumed, no probe tick has run yet.
+        log("MOTOR_IDENTIFICATION_READY")
+        next_cam_t = t0 + camera_dt
+        while not session.done and session.failed_reason is None:
+            t = float(data.time)
+            session.observe_imu(
+                noisy_imu_packets(data, imus, obj_info["imu_sensors"], rng, t), t)
+            session.tick(t)
+            write_plant_ctrl(data, obj_info["actuators"],
+                             session.scheduler.directions, plant, drive_torque)
+            driving = np.abs(data.ctrl[obj_info["actuators"]]) > 0
+            mj.mj_step(model, data)
+            # evaluator truth sampling (report only)
+            rel = np.abs(data.qpos[obj_info["qpos_adr"]] - truth["q_start_rad"])
+            truth["max_excursion_rad"] = np.maximum(truth["max_excursion_rad"],
+                                                    rel)
+            truth["max_contacts"] = max(truth["max_contacts"], int(data.ncon))
+            actual_step_s = float(data.time) - t
+            for joint, on in enumerate(driving):
+                if on:
+                    truth["per_joint_on_time_s"][joint] += actual_step_s
+                    truth["_on_run_s"][joint] += actual_step_s
+                else:
+                    truth["_on_run_s"][joint] = 0.0
+            # cancellation is processed EVERY step, never after the stage
+            if poll_control is not None:
+                action = poll_control()
+                if action is not None:
+                    abort_reason = action
+                    session.abort(float(data.time), reason=action)
+                    stage["stop_requests"].append(
+                        {"time_abs_s": round(float(data.time), 6),
+                         "reason": action})
+                    stage["events"].append({"type": "runner_abort",
+                                            "source": "runner",
+                                            "time_s": float(data.time),
+                                            "reason": action})
+            if data.time + 1e-9 >= next_cam_t:
+                renderer.update_scene(data, camera=camera["name"])
+                img = cv2.cvtColor(renderer.render(), cv2.COLOR_RGB2BGR)
+                keeper.update(float(data.time), img, None)
+                session.observe_image(img, float(data.time))
+                stage["frames"] += 1
+                next_cam_t += camera_dt
+                if on_frame is not None:
+                    on_frame()
+            drain_session_events()
+            if float(data.time) - t0 > cap_s:
+                break
+    finally:
+        data.ctrl[:] = 0.0
+        drain_session_events()
+    stage["end_abs_s"] = float(data.time)
+    c2j = [int(v) for v in plant["channel_to_joint"]]
+    stage["per_channel_on_time_s"] = [round(truth["per_joint_on_time_s"][j], 6)
+                                      for j in c2j]
+    excursion_deg = np.rad2deg(truth.pop("max_excursion_rad"))
+    truth.pop("_on_run_s")
+    truth["max_excursion_deg"] = np.round(excursion_deg, 4).tolist()
+    truth["q_start_rad"] = (truth["q_start_rad"].tolist()
+                            if truth["q_start_rad"] is not None else None)
+    truth["declared_reference_deg"] = ref_deg.tolist()
+    truth["q_start_minus_declared_ref_deg"] = np.round(
+        np.rad2deg(np.asarray(truth["q_start_rad"]) - np.deg2rad(ref_deg)),
+        4).tolist()
+    max_id_cfg = float((scene.get("motor_identification") or {})
+                       .get("max_excursion_deg", 1.5))
+    truth["excursion_within_cap"] = bool(
+        np.all(excursion_deg <= max_id_cfg))
+    truth["excursion_cap_deg"] = max_id_cfg
+    truth["contact_free"] = bool(truth["max_contacts"] == 0)
+    truth["per_joint_on_time_s"] = [round(v, 6)
+                                    for v in truth["per_joint_on_time_s"]]
+    truth["note"] = ("evaluator-only independent truth (MuJoCo qpos/contact "
+                     "counts, on-time per driven actuator); never fed to "
+                     "MotorIdentificationSession")
+    stage["safety_truth"] = truth
+
+    if abort_reason is not None:
+        raise MotorMappingStageError(
+            f"identification aborted: {abort_reason}", session.snapshot(),
+            stage, keeper)
+    if session.failed_reason is not None:
+        raise MotorMappingStageError(str(session.failed_reason),
+                                     session.snapshot(), stage, keeper)
+    if not session.done:
+        raise MotorMappingStageError(
+            f"motor identification watchdog: no result within {cap_s:.2f} s "
+            "of physics time", session.snapshot(), stage, keeper)
+    try:
+        profile = session.result()
+    except RuntimeError as exc:
+        raise MotorMappingStageError(str(exc), session.snapshot(), stage,
+                                     keeper) from exc
+    return profile, session, stage, keeper
+
+
+def save_mapping_events(events, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as fh:
+        for ev in events:
+            fh.write(json.dumps(ev, default=str) + "\n")
+    return str(path)
+
+
+def resolve_motor_mapping(args, manifest, scene, model, data, mj, obj_info,
+                          rng, plant, artifact_dir,
+                          renderer=None, on_frame=None, poll_control=None):
+    """Identify (--identify-motors) or load (--motor-mapping) the mapping.
+
+    Runs BEFORE any mount calibration.  Returns ``(mapping, scene_ctrl,
+    block)`` where ``scene_ctrl = mapping.apply_scene(scene)`` carries the
+    learned ``pulse_control.direction_signs`` (applied exactly once, in
+    logical joint slots).  With neither flag the identity mapping is
+    returned and the legacy scene dict is reused untouched.  Artifacts
+    (input frames + event journal) are written even on failure.
+    """
+    artifact_dir = Path(artifact_dir)
+    if not (args.identify_motors or args.motor_mapping):
+        block = {
+            "enabled": False, "mode": "identity",
+            "note": ("no --identify-motors/--motor-mapping: identity mapping; "
+                     "pulse_control.direction_signs and drive routing are "
+                     "unchanged (legacy behavior)"),
+        }
+        return MotorMapping(), scene, block
+
+    if args.motor_mapping:
+        try:
+            with open(args.motor_mapping) as fh:
+                profile = json.load(fh)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise MotorMappingStageError(
+                f"cannot load motor mapping profile {args.motor_mapping}: "
+                f"{exc}", None, {"mode": "loaded"})
+        if not isinstance(profile, dict):
+            raise MotorMappingStageError(
+                f"motor mapping profile {args.motor_mapping} is not a JSON "
+                "object", None, {"mode": "loaded"})
+        try:
+            mapping = MotorMapping.from_profile(profile, manifest)
+        except (ValueError, TypeError, KeyError, RuntimeError) as exc:
+            raise MotorMappingStageError(
+                f"motor mapping profile {args.motor_mapping} rejected: "
+                f"{exc}", None, {"mode": "loaded"}) from exc
+        block = {
+            "enabled": True, "mode": "loaded",
+            "result": "success",
+            "profile_loaded_from": str(args.motor_mapping),
+            "profile_source": profile.get("source"),
+            "inferred": {
+                "joint_to_channel": [int(v) for v in mapping.joint_to_channel],
+                "direction_signs_logical": [int(v)
+                                            for v in mapping.direction_signs],
+                "index_note": ("zero-based raw electrical channel per "
+                               "logical joint J1..J4; one-based ESP M = "
+                               "electrical_channel + 1"),
+            },
+            "truth_agreement": mapping_truth_agreement(mapping, plant),
+            "applied": ("pulse_control.direction_signs replaced by the "
+                        "learned signs (once, logical slots); calibration "
+                        "and goal drive vectors routed via "
+                        "route_joint_drives"),
+        }
+        log(f"[motor-mapping] loaded profile {args.motor_mapping} "
+            f"(joint_to_channel={block['inferred']['joint_to_channel']}, "
+            f"direction_signs={block['inferred']['direction_signs_logical']})")
+        return mapping, mapping.apply_scene(scene), block
+
+    # --identify-motors: bounded discovery on the shared clock
+    if renderer is None:
+        camera = manifest_camera(manifest)
+        with mj.Renderer(model, height=camera["height"],
+                         width=camera["width"]) as owned_renderer:
+            return resolve_motor_mapping(args, manifest, scene, model, data,
+                                         mj, obj_info, rng, plant,
+                                         artifact_dir, renderer=owned_renderer,
+                                         on_frame=on_frame,
+                                         poll_control=poll_control)
+    try:
+        profile, session, stage, keeper = run_motor_identification_stage(
+            args, manifest, scene, model, data, mj, obj_info, rng, renderer,
+            plant, on_frame=on_frame, poll_control=poll_control)
+    except MotorMappingStageError as exc:
+        frame_paths = (exc.keeper.save(artifact_dir / "mapping_frames")
+                       if exc.keeper is not None else None)
+        journal_path = save_mapping_events(exc.stage.get("events", []),
+                                           artifact_dir / "mapping_events.jsonl")
+        exc.input_frames = frame_paths
+        exc.events_journal = journal_path
+        raise
+    frame_paths = keeper.save(artifact_dir / "mapping_frames")
+    journal_path = save_mapping_events(stage.get("events", []),
+                                       artifact_dir / "mapping_events.jsonl")
+    save_path = (Path(args.save_motor_mapping) if args.save_motor_mapping
+                 else artifact_dir / "motor_mapping.json")
+    if not save_path.is_absolute():
+        save_path = Path.cwd() / save_path
+    # Provenance: this profile was identified in SIMULATION from rendered
+    # pixels; it must never be represented as a real wiring measurement.
+    profile = {**profile, "source": "simulation",
+               "source_note": "identified in simulation from rendered "
+                              "pixels + gyro; not a real wiring measurement"}
+    try:
+        mapping = MotorMapping.from_profile(profile, manifest)
+    except (ValueError, TypeError, KeyError, RuntimeError) as exc:
+        # A produced profile that fails validation is a stage failure with
+        # the full artifact set, not a traceback (original reason retained).
+        err = MotorMappingStageError(
+            f"identified profile rejected: {exc}", session.snapshot(), stage,
+            keeper)
+        err.input_frames = frame_paths
+        err.events_journal = journal_path
+        raise err from exc
+    save_profile(profile, save_path)
+    agreement = mapping_truth_agreement(mapping, plant)
+    block = {
+        "enabled": True, "mode": "identified",
+        "result": "success",
+        "reference_pose_deg": stage["reference_pose_deg"],
+        "profile_saved_to": str(save_path),
+        "profile_source": profile["source"],
+        "inferred": {
+            "joint_to_channel": [int(v) for v in mapping.joint_to_channel],
+            "direction_signs_logical": [int(v)
+                                        for v in mapping.direction_signs],
+            "index_note": ("zero-based raw electrical channel per logical "
+                           "joint J1..J4; one-based ESP M = "
+                           "electrical_channel + 1"),
+        },
+        "quality": profile.get("quality"),
+        "stage": stage,
+        "session_snapshot": session.snapshot(),
+        "truth_agreement": agreement,
+        "input_frames": frame_paths,
+        "events_journal": journal_path,
+        "applied": ("pulse_control.direction_signs replaced by the learned "
+                    "signs (once, logical slots); calibration and goal "
+                    "drive vectors routed via route_joint_drives"),
+    }
+    log(f"[motor-mapping] identified joint_to_channel="
+        f"{block['inferred']['joint_to_channel']} direction_signs="
+        f"{block['inferred']['direction_signs_logical']} (truth agreement "
+        f"{agreement['agrees']}); profile saved to {save_path}")
+    return mapping, mapping.apply_scene(scene), block
+
+
+# --------------------------------------------------------------------------
 # headless evaluation
 # --------------------------------------------------------------------------
 
@@ -998,12 +1627,102 @@ def run_headless(args, manifest, scene, model, data, mj, obj_info, kin,
         output_dir = Path.cwd() / output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    q0_rad, target_info = resolve_initial_target(args, manifest, kin)
-    pcfg = pulse_config(scene)
+    if args.identify_only:
+        # No goal phase: skip target resolution entirely (a deliberately
+        # unreachable TCP target must not fail an identify-only run).
+        q0_rad, target_info = None, {"source": None, "target_deg": None,
+                                     "tcp_ik": None}
+    else:
+        q0_rad, target_info = resolve_initial_target(args, manifest, kin)
     rng = np.random.default_rng(args.seed)
-    imu = manifest_imu(manifest, scene)
+    imus = manifest_imus(manifest)
     camera = manifest_camera(manifest)
     occlusion = resolve_occlusion(args)
+
+    cmd_queue = queue.Queue() if args.interactive else None
+    state = {"stdin_open": True, "quit": False}
+    if args.interactive:
+        spawn_stdin_reader(cmd_queue)
+        log("[interactive] stdin commands: 'target J1 J2 J3 J4' (deg), "
+            "'stop', 'quit'")
+
+    def poll_control():
+        """Stop/quit checked EVERY physics step during discovery."""
+        if cmd_queue is None:
+            return None
+        while True:
+            try:
+                item = cmd_queue.get_nowait()
+            except queue.Empty:
+                return None
+            if item is None:            # stdin EOF: stop feeding
+                state["stdin_open"] = False
+                continue
+            verb = str(item).strip().lower()
+            if verb == "stop":
+                return "user_stop"
+            if verb == "quit":
+                return "quit_command"
+            log(f"[stdin] ignored during identification: {item!r}")
+
+    # -- motor mapping: identify or load BEFORE any mount calibration ------
+    try:
+        mapping, scene_ctrl, mapping_block = resolve_motor_mapping(
+            args, manifest, scene, model, data, mj, obj_info, rng,
+            args.plant_truth, artifact_dir=output_dir,
+            poll_control=poll_control)
+    except MotorMappingStageError as exc:
+        report = base_report(args, manifest, scene, model, obj_info,
+                             urdf_result, mount_truth, target_info, occlusion)
+        report["kinematics_check"] = kin_check
+        report["motor_mapping"] = {
+            "enabled": True,
+            "mode": (exc.stage or {}).get("mode", "identified"),
+            "result": "failed",
+            "failed_reason": str(exc.reason), "stage": exc.stage,
+            "session_snapshot": exc.snapshot,
+            "profile_saved_to": None,
+            "input_frames": exc.input_frames,
+            "events_journal": exc.events_journal,
+        }
+        report["outcome"] = {
+            "result": "identification_failed",
+            "detail": "goal motion disabled after motor mapping failure",
+            "exit_code": EXIT_MOTOR_MAPPING,
+        }
+        write_report(report, output_dir)
+        fail(EXIT_MOTOR_MAPPING,
+             f"{EXIT_MOTOR_MAPPING}: motor identification failed -- "
+             f"{exc.reason}. Goal motion disabled; report at {output_dir}")
+
+    if args.identify_only:
+        log("== identify-only: motor mapping complete; no mount calibration, "
+            "no goal actions ==")
+        report = base_report(args, manifest, scene, model, obj_info,
+                             urdf_result, mount_truth, target_info, occlusion)
+        report["kinematics_check"] = kin_check
+        report["motor_mapping"] = mapping_block
+        report["outcome"] = {
+            "result": "identified",
+            "detail": ("--identify-only: stopped after the motor mapping "
+                       "stage; no mount calibration and no goal actions"),
+            "exit_code": EXIT_OK,
+        }
+        report["artifacts"] = {
+            "report": str(output_dir / "report.json"),
+            "motor_mapping": mapping_block.get("profile_saved_to"),
+            "mapping_frames": mapping_block.get("input_frames"),
+            "mapping_events": mapping_block.get("events_journal"),
+        }
+        write_report(report, output_dir)
+        log(f"[identify-only] mapping "
+            f"{(mapping_block.get('inferred') or {}).get('joint_to_channel')} "
+            f"signs "
+            f"{(mapping_block.get('inferred') or {}).get('direction_signs_logical')}"
+            f"; report at {output_dir}")
+        return report
+
+    pcfg = pulse_config(scene_ctrl)
 
     calibration_block = None
     estimator = None
@@ -1015,13 +1734,14 @@ def run_headless(args, manifest, scene, model, data, mj, obj_info, kin,
                          width=camera["width"]) as renderer:
             try:
                 profile, session, stage = run_calibration_stage(
-                    args, manifest, scene, model, data, mj, obj_info, rng,
-                    renderer)
+                    args, manifest, scene_ctrl, model, data, mj, obj_info,
+                    rng, renderer, mapping, args.plant_truth)
             except CalibrationStageError as exc:
                 report = base_report(args, manifest, scene, model, obj_info,
                                      urdf_result, mount_truth, target_info,
                                      occlusion)
                 report["kinematics_check"] = kin_check
+                report["motor_mapping"] = mapping_block
                 report["schema"] = "finger-run-report-2"
                 report["calibration_stage"] = {
                     "enabled": True, "result": "failed",
@@ -1038,6 +1758,10 @@ def run_headless(args, manifest, scene, model, data, mj, obj_info, kin,
                 fail(EXIT_CALIBRATION,
                      f"{EXIT_CALIBRATION}: calibration failed -- {exc}. "
                      f"Goal motion disabled; report at {output_dir}")
+        # Drive-event logs must be readable across permutations: these
+        # scheduler motors are LOGICAL joints; append the raw channel.
+        annotate_motor_events(session.events, "logical_joint",
+                              mapping.joint_to_channel)
         save_path = (Path(args.save_calibration) if args.save_calibration
                      else output_dir / "calibration.json")
         if not save_path.is_absolute():
@@ -1095,12 +1819,6 @@ def run_headless(args, manifest, scene, model, data, mj, obj_info, kin,
         }
 
     physics_dt = float(model.opt.timestep)
-    cmd_queue = queue.Queue() if args.interactive else None
-    if args.interactive:
-        spawn_stdin_reader(cmd_queue)
-        log("[interactive] stdin commands: 'target J1 J2 J3 J4' (deg), "
-            "'stop', 'quit'")
-
     log("== headless pulse closed-loop run (no hardware, reference dynamics) ==")
     log(f"model        : {mneed(manifest, 'mjcf_path', 'model')} "
         f"(nq={model.nq}, nu={model.nu}, dt={physics_dt * 1e3:.3g} ms "
@@ -1109,11 +1827,15 @@ def run_headless(args, manifest, scene, model, data, mj, obj_info, kin,
         f"({mneed(manifest, 'urdf_path', 'model')}), MuJoCo qpos = evaluator "
         "truth only")
     log(f"joints       : {obj_info['joints']}, actuators "
-        f"{obj_info['actuators'].tolist()}, ctrl = direction * "
-        f"{drive_torque_of(scene).tolist()} Nm")
-    log(f"sensors      : {imu['gyro_sensor']}, {imu['accel_sensor']}; noise "
-        f"sigma gyro={imu['gyro_std_rad_s']} rad/s, "
-        f"accel={imu['accel_std_m_s2']} m/s^2")
+        f"{obj_info['actuators'].tolist()}, ctrl = channel-routed direction * "
+        f"{drive_torque_of(scene).tolist()} Nm (mapping "
+        f"{[int(v) for v in mapping.joint_to_channel]}, plant "
+        f"{args.plant_truth['channel_to_joint']})")
+    log("sensors      : " + "; ".join(
+        f"{m['name']} {m['gyro_sensor']}/{m['accel_sensor']} "
+        f"(sigma gyro={m['gyro_std_rad_s']} rad/s, "
+        f"accel={m['accel_std_m_s2']} m/s^2)"
+        for m in imus))
     log(f"camera       : '{camera['name']}' {camera['width']}x{camera['height']} "
         f"@ {args.camera_hz:.0f} Hz; controller sees estimator packets only")
     log(f"goal         : {target_info['source']} "
@@ -1122,17 +1844,17 @@ def run_headless(args, manifest, scene, model, data, mj, obj_info, kin,
         f"{pcfg.get('goal_timeout_s')} s, occlusion "
         f"{occlusion if occlusion[0] is not None else 'off'}")
 
-    engine = PulseEngine(manifest, scene, model, data, mj, obj_info, args,
-                         estimator, rng)
+    engine = PulseEngine(manifest, scene_ctrl, model, data, mj, obj_info,
+                         args, estimator, rng, mapping, args.plant_truth)
     keeper = FrameKeeper(mid_target_s=(args.seconds or DEFAULT_SECONDS) / 2.0)
     rows = []
     fit_acc, tcp_acc = RMSEAcc(4), RMSEAcc(1)
     status_hist, id_counts = Counter(), Counter()
     occ_status = Counter()
     occ_fit, occ_tcp = RMSEAcc(4), RMSEAcc(1)
-    state = {"frames": 0, "occluded": 0, "calib": 0, "first_calib_t": None,
-             "pix_rmse": [], "quit": False, "stdin_open": True,
-             "rank_deficient_frames": 0}
+    state.update({"frames": 0, "occluded": 0, "calib": 0,
+                  "first_calib_t": None, "pix_rmse": [],
+                  "rank_deficient_frames": 0})
 
     def tcp_of(q_est):
         return np.asarray(kin.tcp_pose(np.asarray(q_est, dtype=float)),
@@ -1283,6 +2005,7 @@ def run_headless(args, manifest, scene, model, data, mj, obj_info, kin,
                          mount_truth, target_info, occlusion)
     report["kinematics_check"] = kin_check
     report.update({
+        "motor_mapping": mapping_block,
         "calibration_stage": calibration_block,
         "estimator": estimator_summary(
             state["frames"], fit_acc, tcp_acc, status_hist, id_counts,
@@ -1383,7 +2106,7 @@ def base_report(args, manifest, scene, model, obj_info, urdf_result,
                 mount_truth, target_info, occlusion):
     physics_dt = float(model.opt.timestep)
     ref = scene.get("reference_dynamics") or {}
-    imu = manifest_imu(manifest, scene)
+    imus = manifest_imus(manifest)
     return {
         "schema": "finger-run-report-2",
         "mode": "headless",
@@ -1393,8 +2116,8 @@ def base_report(args, manifest, scene, model, obj_info, urdf_result,
                         "timed direction+duration command, not real PWM or "
                         "microsecond pulse widths",
             "control": "single PulseController consumes ONLY PoseEstimator "
-                       "packets (pixels + noisy IMU); qpos/qvel/site poses/"
-                       "true extrinsics never enter control",
+                       "packets (pixels + noisy 4-IMU packets); qpos/qvel/"
+                       "site poses/true extrinsics never enter control",
             "dynamics": "MuJoCo motor actuators: ctrl = electrical direction "
                         "* fixed reference torque; reference values are NOT "
                         "identified worm-drive dynamics; not a sim2real claim",
@@ -1409,8 +2132,22 @@ def base_report(args, manifest, scene, model, obj_info, urdf_result,
             "kinematics": "runtime FK/Jacobian: shared Pinocchio Kinematics "
                           "over the URDF; MuJoCo qpos used only as evaluator "
                           "ground truth",
-            "fused_vs_vision": "single fused estimator (use_imu=True) feeds "
-                               "control and is evaluated against truth",
+            "fused_vs_vision": "single fused estimator (use_imu=True, stacked "
+                               "imu_j1..imu_j4 sensor-frame gyro equations "
+                               "through Pinocchio body Jacobians; per-sensor "
+                               "quasi-static accel gate) feeds control and is "
+                               "evaluated against truth; missing/stale/"
+                               "out-of-order packets exclude that sensor and "
+                               "are reported",
+            "motor_mapping": "controller/calibration schedulers stay in "
+                             "LOGICAL joint slots (zero-based 'motor'; the "
+                             "learned pulse_control.direction_signs are "
+                             "applied exactly once there); raw electrical "
+                             "channel = joint_to_channel[motor]; one-based "
+                             "ESP M = electrical_channel + 1. Discovery "
+                             "scheduler events carry motor = RAW electrical "
+                             "channel (index_space field marks each event). "
+                             "Plant wiring truth (--plant-*) is evaluator-only.",
         },
         "config": {
             "seconds": args.seconds,
@@ -1428,9 +2165,19 @@ def base_report(args, manifest, scene, model, obj_info, urdf_result,
                                    if occlusion[0] is not None else None),
             "occlusion_kind": "full-frame dropout: estimator sees black "
                               "frames; ground truth untouched",
-            "imu_noise": {"gyro_std_rad_s": imu["gyro_std_rad_s"],
-                          "accel_std_m_s2": imu["accel_std_m_s2"]},
+            "imu_noise": {
+                m["name"]: {"gyro_sensor": m["gyro_sensor"],
+                            "accel_sensor": m["accel_sensor"],
+                            "gyro_std_rad_s": m["gyro_std_rad_s"],
+                            "accel_std_m_s2": m["accel_std_m_s2"]}
+                for m in imus},
             "pulse_control_config": pulse_config(scene),
+            "identify_motors": bool(args.identify_motors),
+            "identify_only": bool(args.identify_only),
+            "motor_mapping_flag": args.motor_mapping,
+            "save_motor_mapping": args.save_motor_mapping,
+            "plant_truth_injection": args.plant_truth,
+            "motor_identification_config": scene.get("motor_identification"),
         },
         "model": {
             "mjcf": str(mneed(manifest, "mjcf_path", "model")),
@@ -1442,6 +2189,7 @@ def base_report(args, manifest, scene, model, obj_info, urdf_result,
         "mount_perturbation": mount_truth,
         "kinematics_check": None,
         "urdf_check": urdf_result,
+        "motor_mapping": None,
         "calibration_stage": None,
         "estimator": None,
         "control": None,
@@ -1494,6 +2242,7 @@ def estimator_summary(n_frames, fit_acc, tcp_acc, statuses, id_counts,
 
 def print_summary(report, output_dir):
     cal = report.get("calibration_stage") or {}
+    mm = report.get("motor_mapping") or {}
     e = report.get("estimator") or {}
     c = report.get("control") or {}
     kc = report.get("kinematics_check") or {}
@@ -1501,6 +2250,14 @@ def print_summary(report, output_dir):
     log("\n== headless pulse closed-loop run finished ==")
     log(f"outcome    : {outcome} ({(c.get('outcome_detail') or '')}) "
         f"-> exit {OUTCOME_EXIT.get(outcome, EXIT_UNREACHED)}")
+    if mm.get("enabled"):
+        inferred = mm.get("inferred") or {}
+        agree = (mm.get("truth_agreement") or {}).get("agrees")
+        log(f"mapping    : {mm.get('mode')} {mm.get('result')} "
+            f"joint_to_channel={inferred.get('joint_to_channel')} "
+            f"direction_signs={inferred.get('direction_signs_logical')} "
+            f"(truth agreement {agree}) "
+            f"profile={mm.get('profile_saved_to') or mm.get('profile_loaded_from')}")
     if kc:
         log(f"kin check  : Pinocchio-vs-MuJoCo TCP zero "
             f"{kc['zero_pose_err_mm']:.4f} mm, max {kc['max_err_mm']:.4f} mm, "
@@ -1534,7 +2291,13 @@ def run_viewer(args, manifest, scene, model, data, mj, obj_info, kin,
     import mujoco
     import mujoco.viewer
 
-    q0_rad, target_info = resolve_initial_target(args, manifest, kin)
+    if args.identify_only:
+        # No goal phase: a deliberately unreachable TCP target must not fail
+        # an identify-only run.
+        q0_rad, target_info = None, {"source": None, "target_deg": None,
+                                     "tcp_ik": None}
+    else:
+        q0_rad, target_info = resolve_initial_target(args, manifest, kin)
     camera = manifest_camera(manifest)
     rng = np.random.default_rng(args.seed)
     occlusion = resolve_occlusion(args)
@@ -1597,23 +2360,74 @@ def run_viewer(args, manifest, scene, model, data, mj, obj_info, kin,
                     viewer.cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
                     viewer.cam.fixedcamid = fixed_id
 
+            def sync_frame():
+                viewer.sync()
+
+            def poll_control():
+                """Viewer close / stop / quit checked EVERY physics step."""
+                if not viewer.is_running():
+                    return "viewer_closed"
+                if cmd_queue is not None:
+                    while True:
+                        try:
+                            item = cmd_queue.get_nowait()
+                        except queue.Empty:
+                            return None
+                        if item is None:
+                            state["stdin_open"] = False
+                            continue
+                        verb = str(item).strip().lower()
+                        if verb == "stop":
+                            return "user_stop"
+                        if verb == "quit":
+                            return "quit_command"
+                        log(f"[stdin] ignored during identification: {item!r}")
+                return None
+
+            # -- motor mapping: identify or load BEFORE mount calibration --
+            try:
+                mapping, scene_ctrl, mapping_block = resolve_motor_mapping(
+                    args, manifest, scene, model, data, mj, obj_info, rng,
+                    args.plant_truth,
+                    artifact_dir=Path.cwd() / "results",
+                    renderer=renderer, on_frame=sync_frame,
+                    poll_control=poll_control)
+            except MotorMappingStageError as exc:
+                fail(EXIT_MOTOR_MAPPING,
+                     f"{EXIT_MOTOR_MAPPING}: motor identification failed -- "
+                     f"{exc.reason}; goal motion disabled (session snapshot: "
+                     f"{json.dumps(exc.snapshot, default=str)}); frames "
+                     f"{exc.input_frames}, journal {exc.events_journal}")
+            if args.identify_only:
+                viewer.sync()
+                log("== viewer identify-only: motor mapping complete; no "
+                    "mount calibration, no goal actions ==")
+                log(f"[identify-only] mapping "
+                    f"{(mapping_block.get('inferred') or {}).get('joint_to_channel')} "
+                    f"signs "
+                    f"{(mapping_block.get('inferred') or {}).get('direction_signs_logical')}"
+                    f"; profile "
+                    f"{mapping_block.get('profile_saved_to')}")
+                return EXIT_OK
+
             estimator = None
             if args.calibrate:
                 log("== viewer calibration stage: micro-motion probes ==")
 
-                def sync_frame():
-                    viewer.sync()
-
                 try:
                     profile, session, stage = run_calibration_stage(
-                        args, manifest, scene, model, data, mj, obj_info, rng,
-                        renderer, on_frame=sync_frame)
+                        args, manifest, scene_ctrl, model, data, mj, obj_info,
+                        rng, renderer, mapping, args.plant_truth,
+                        on_frame=sync_frame)
                 except CalibrationStageError as exc:
                     fail(EXIT_CALIBRATION,
                          f"{EXIT_CALIBRATION}: calibration failed -- "
                          f"{exc.reason}; goal motion disabled "
                          f"(session snapshot: "
                          f"{json.dumps(exc.snapshot, default=str)})")
+                # Logical-joint scheduler motors -> annotate raw channels.
+                annotate_motor_events(session.events, "logical_joint",
+                                      mapping.joint_to_channel)
                 save_path = (Path(args.save_calibration)
                              if args.save_calibration
                              else Path.cwd() / "results" / "calibration.json")
@@ -1646,8 +2460,9 @@ def run_viewer(args, manifest, scene, model, data, mj, obj_info, kin,
                          f"{EXIT_CALIBRATION}: calibration profile rejected "
                          f"-- {exc}. No nominal fallback.")
 
-            engine = PulseEngine(manifest, scene, model, data, mj, obj_info,
-                                 args, estimator, rng)
+            engine = PulseEngine(manifest, scene_ctrl, model, data, mj,
+                                 obj_info, args, estimator, rng, mapping,
+                                 args.plant_truth)
             mujoco.mj_forward(model, data)
             viewer.sync()
             goal_start_abs = float(data.time)

@@ -84,6 +84,7 @@ RSYNC_EXCLUDES = [
     "--exclude=.pio/",
     "--exclude=.venv/",
     "--exclude=artifacts/",      # 本地产物目录，绝不回传
+    "--exclude=simulation/",     # 2.6GB 的 Python/网格资产，固件构建不需要
     "--exclude=__pycache__/",
     "--exclude=*.pyc",
     "--exclude=.vscode/",

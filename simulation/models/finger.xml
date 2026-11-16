@@ -85,6 +85,7 @@
         <geom class="visual" name="vis_Part__Feature005" type="mesh" mesh="Part__Feature005" material="mat_link1" />
         <geom class="visual" name="vis_Part__Feature019" type="mesh" mesh="Part__Feature019" material="mat_link1" />
         <geom class="collision" name="col_link1" type="box" pos="-0.001 0.011213895 -0.004472965" size="0.0195 0.018713865 0.014945215" />
+        <site class="framesite" name="imu_j1" type="box" size="0.006 0.004 0.001" pos="0 0 0" quat="1 0 0 0" rgba="0.1 0.3 0.9 0.6" />
         <geom class="marker" name="tab_1" type="box" size="0.00875 0.00875 0.00075" pos="0.01945 -0.00428546736774 -0.00117207452259" quat="0.707106781187 0 0.707106781187 0" material="mat_tab" />
         <geom class="marker" name="marker_1" type="box" size="0.00875 0.00875 1e-05" pos="0.02039 -0.00428546736774 -0.00117207452259" quat="0.707106781187 0 0.707106781187 0" material="marker_1" />
         <site class="framesite" name="marker_1" type="box" size="0.00875 0.00875 0.0004" pos="0.0204 -0.00428546736774 -0.00117207452259" quat="0.707106781187 0 0.707106781187 0" rgba="0.2 0.9 0.2 0.15" />
@@ -98,6 +99,7 @@
           <geom class="visual" name="vis_Part__Feature012" type="mesh" mesh="Part__Feature012" material="mat_link2" />
           <geom class="visual" name="vis_Part__Feature021" type="mesh" mesh="Part__Feature021" material="mat_link2" />
           <geom class="collision" name="col_link2" type="box" pos="0.00121712 0.0165322512169 -0.000386575780268" size="0.02108123 0.02842068 0.02018529" />
+          <site class="framesite" name="imu_j2" type="box" size="0.006 0.004 0.001" pos="0 0 0" quat="1 0 0 0" rgba="0.1 0.3 0.9 0.6" />
           <geom class="marker" name="tab_2" type="box" size="0.00875 0.00875 0.00075" pos="0.020161714694 0.0129998412417 -0.00266632176201" quat="0.69398185792 -0.0525675527077 0.716019689239 0.0542368684776" material="mat_tab" />
           <geom class="marker" name="marker_2" type="box" size="0.00875 0.00875 1e-05" pos="0.0210905354146 0.0131414345577 -0.0026953631428" quat="0.69398185792 -0.0525675527077 0.716019689239 0.0542368684776" material="marker_2" />
           <site class="framesite" name="marker_2" type="box" size="0.00875 0.00875 0.0004" pos="0.0211004164861 0.0131429408695 -0.00269567209366" quat="0.69398185792 -0.0525675527077 0.716019689239 0.0542368684776" rgba="0.2 0.9 0.2 0.15" />
@@ -111,6 +113,7 @@
             <geom class="visual" name="vis_Part__Feature018" type="mesh" mesh="Part__Feature018" material="mat_link3" />
             <geom class="visual" name="vis_Part__Feature020" type="mesh" mesh="Part__Feature020" material="mat_link3" />
             <geom class="collision" name="col_link3" type="box" pos="-0.00179265444724 0.0171122166758 0.00546972866365" size="0.021531855 0.02731159 0.014048775" />
+            <site class="framesite" name="imu_j3" type="box" size="0.006 0.004 0.001" pos="0 0 0" quat="1 0 0 0" rgba="0.1 0.3 0.9 0.6" />
             <geom class="marker" name="tab_3" type="box" size="0.00875 0.00875 0.00075" pos="0.0188110740811 0.00706331821554 0.00651601358556" quat="0.69398185792 -0.0525675527077 0.716019689239 0.0542368684776" material="mat_tab" />
             <geom class="marker" name="marker_3" type="box" size="0.00875 0.00875 1e-05" pos="0.0197398948017 0.00720491153152 0.00648697220477" quat="0.69398185792 -0.0525675527077 0.716019689239 0.0542368684776" material="marker_3" />
             <site class="framesite" name="marker_3" type="box" size="0.00875 0.00875 0.0004" pos="0.0197497758732 0.0072064178434 0.00648666325391" quat="0.69398185792 -0.0525675527077 0.716019689239 0.0542368684776" rgba="0.2 0.9 0.2 0.15" />
@@ -122,7 +125,7 @@
               <geom class="visual" name="vis_Part__Feature013" type="mesh" mesh="Part__Feature013" material="mat_link4" />
               <geom class="collision" name="col_link4" type="box" pos="-0.000755195370704 0.010326125269 -0.0192468371254" size="0.0201881 0.020525695 0.0273148" />
               <site class="framesite" name="tip_tcp" type="sphere" pos="-0.0043638656877 0.0199230627248 -0.0424317413091" quat="0.85695722158 -0.509586003717 -0.0252922875512 0.0728472743991" />
-              <site class="framesite" name="tip_imu" type="box" size="0.006 0.004 0.001" pos="-0.0224404653204 0.00891404436298 -0.0268926631128" quat="0.124615827957 -0.659494119225 -0.222755389907 0.707049106073" rgba="0.1 0.3 0.9 0.6" />
+              <site class="framesite" name="imu_j4" type="box" size="0.006 0.004 0.001" pos="-0.0224404653204 0.00891404436298 -0.0268926631128" quat="0.124615827957 -0.659494119225 -0.222755389907 0.707049106073" rgba="0.1 0.3 0.9 0.6" />
               <geom class="marker" name="tab_4" type="box" size="0.00875 0.00875 0.00075" pos="0.0128270476657 0.0164741820915 -0.0256991318159" quat="0.69398185792 -0.0525675527077 0.716019689239 0.0542368684776" material="mat_tab" />
               <geom class="marker" name="marker_4" type="box" size="0.00875 0.00875 1e-05" pos="0.0137558683864 0.0166157754075 -0.0257281731967" quat="0.69398185792 -0.0525675527077 0.716019689239 0.0542368684776" material="marker_4" />
               <site class="framesite" name="marker_4" type="box" size="0.00875 0.00875 0.0004" pos="0.0137657494579 0.0166172817194 -0.0257284821475" quat="0.69398185792 -0.0525675527077 0.716019689239 0.0542368684776" rgba="0.2 0.9 0.2 0.15" />
@@ -145,7 +148,13 @@
     <motor name="ACT_J4" joint="J4" gear="1" ctrlrange="-0.03 0.03" />
   </actuator>
   <sensor>
-    <gyro name="tip_gyro" site="tip_imu" />
-    <accelerometer name="tip_accel" site="tip_imu" />
+    <gyro name="imu_j1_gyro" site="imu_j1" />
+    <accelerometer name="imu_j1_accel" site="imu_j1" />
+    <gyro name="imu_j2_gyro" site="imu_j2" />
+    <accelerometer name="imu_j2_accel" site="imu_j2" />
+    <gyro name="imu_j3_gyro" site="imu_j3" />
+    <accelerometer name="imu_j3_accel" site="imu_j3" />
+    <gyro name="imu_j4_gyro" site="imu_j4" />
+    <accelerometer name="imu_j4_accel" site="imu_j4" />
   </sensor>
 </mujoco>

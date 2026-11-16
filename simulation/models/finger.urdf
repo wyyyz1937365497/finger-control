@@ -345,7 +345,7 @@
     <parent link="link4" />
     <child link="tip_tcp" />
   </joint>
-  <link name="tip_imu">
+  <link name="imu_j1">
     <inertial>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <mass value="1e-09" />
@@ -356,15 +356,78 @@
       <geometry>
         <sphere radius="0.004" />
       </geometry>
-      <material name="mat_tip_imu">
+      <material name="mat_imu_j1">
         <color rgba="0.1 0.3 0.9 1" />
       </material>
     </visual>
   </link>
-  <joint name="tip_imu_joint" type="fixed">
+  <joint name="imu_j1_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+    <parent link="link1" />
+    <child link="imu_j1" />
+  </joint>
+  <link name="imu_j2">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-09" />
+      <inertia ixx="1e-12" ixy="0" ixz="0" iyy="1e-12" iyz="0" izz="1e-12" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.004" />
+      </geometry>
+      <material name="mat_imu_j2">
+        <color rgba="0.1 0.3 0.9 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="imu_j2_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+    <parent link="link2" />
+    <child link="imu_j2" />
+  </joint>
+  <link name="imu_j3">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-09" />
+      <inertia ixx="1e-12" ixy="0" ixz="0" iyy="1e-12" iyz="0" izz="1e-12" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.004" />
+      </geometry>
+      <material name="mat_imu_j3">
+        <color rgba="0.1 0.3 0.9 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="imu_j3_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 -0 0" />
+    <parent link="link3" />
+    <child link="imu_j3" />
+  </joint>
+  <link name="imu_j4">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="1e-09" />
+      <inertia ixx="1e-12" ixy="0" ixz="0" iyy="1e-12" iyz="0" izz="1e-12" />
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.004" />
+      </geometry>
+      <material name="mat_imu_j4">
+        <color rgba="0.1 0.3 0.9 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="imu_j4_joint" type="fixed">
     <origin xyz="-0.0224404653204 0.00891404436298 -0.0268926631128" rpy="-1.50643529283 1.06973191828 1.77854303813" />
     <parent link="link4" />
-    <child link="tip_imu" />
+    <child link="imu_j4" />
   </joint>
   <link name="marker_0">
     <inertial>

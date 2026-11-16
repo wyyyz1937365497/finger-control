@@ -77,19 +77,30 @@ class MicroMountCalibration(unittest.TestCase):
         cls.data = mujoco.MjData(cls.model)
         mujoco.mj_forward(cls.model, cls.data)
         cls.torque = np.asarray(cls.scene["reference_dynamics"]["drive_torque_Nm"])
-        gyro_id = mujoco.mj_name2id(cls.model, mujoco.mjtObj.mjOBJ_SENSOR, "tip_gyro")
+        tip = next(m for m in cls.manifest["imus"] if m["name"] == "imu_j4")
+        gyro_id = mujoco.mj_name2id(cls.model, mujoco.mjtObj.mjOBJ_SENSOR,
+                                    tip["sensor_names"]["gyro"])
         gyro_address = cls.model.sensor_adr[gyro_id]
+
+        def tip_packets(t):
+            """Runner-style packet dict; the session consumes imu_j4 only."""
+            gyro = np.asarray(
+                cls.data.sensordata[gyro_address:gyro_address + 3]).copy()
+            gyro = gyro + cls.imu_rng.normal(0., tip["gyro_noise_std_rad_s"], 3)
+            return {"imu_j4": {"gyro_sensor_rad_s": gyro,
+                               "accel_sensor_m_s2": np.zeros(3),
+                               "timestamp_s": float(t)}}
         session = CalibrationSession(
             cls.manifest, cls.scene, np.zeros(4), cls.scene["pulse_control"]["direction_signs"])
         camera = cls.manifest["camera"]
         peak = np.zeros(4)
         contacts = 0
-        rng = np.random.default_rng(20261026)
+        cls.imu_rng = np.random.default_rng(20261026)
         with mujoco.Renderer(cls.model, camera["height"], camera["width"]) as renderer:
             def capture():
                 renderer.update_scene(cls.data, camera=camera["name"])
                 return cv2.cvtColor(renderer.render(), cv2.COLOR_RGB2BGR)
-            session.observe_imu(cls.data.sensordata[gyro_address:gyro_address + 3], 0.)
+            session.observe_imu(tip_packets(0.), 0.)
             cls.reference_pixels = capture()
             session.observe_image(cls.reference_pixels, 0.)
             next_frame = 1. / 30
@@ -98,8 +109,7 @@ class MicroMountCalibration(unittest.TestCase):
                     session.tick(cls.data.time)
                     cls.data.ctrl[:] = session.scheduler.directions * cls.torque
                     mujoco.mj_step(cls.model, cls.data)
-                    gyro = cls.data.sensordata[gyro_address:gyro_address + 3] + rng.normal(0., .005, 3)
-                    session.observe_imu(gyro, cls.data.time)
+                    session.observe_imu(tip_packets(cls.data.time), cls.data.time)
                     peak = np.maximum(peak, np.abs(np.rad2deg(cls.data.qpos)))
                     contacts = max(contacts, cls.data.ncon)
                     if cls.data.time + 1e-9 >= next_frame:
@@ -178,32 +188,38 @@ class MicroMountCalibration(unittest.TestCase):
 
     def _armed_session(self):
         session = CalibrationSession(self.manifest, self.scene, np.zeros(4), [1, 1, 1, 1])
+
+        def quiet_packets(t):
+            return {"imu_j4": {"gyro_sensor_rad_s": np.zeros(3),
+                               "accel_sensor_m_s2": np.zeros(3),
+                               "timestamp_s": float(t)}}
+
         for step in range(200):
             now = step * .002
-            session.observe_imu(np.zeros(3), now)
+            session.observe_imu(quiet_packets(now), now)
             if step % 16 == 0:
                 session.observe_image(self.reference_pixels, now)
             session.tick(now)
             if session.scheduler.active is not None:
-                return session, now
+                return session, now, quiet_packets
         raise AssertionError(session.snapshot())
 
     def test_lost_marker_cancels_a_probe_and_cannot_resume_implicitly(self):
-        session, now = self._armed_session()
+        session, now, quiet_packets = self._armed_session()
         session.observe_image(np.zeros_like(self.reference_pixels), now + .004)
         self.assertIsNotNone(session.failed_reason)
         self.assertIsNone(session.scheduler.active)
         np.testing.assert_array_equal(session.scheduler.directions, np.zeros(4))
-        session.observe_imu(np.zeros(3), now + .04)
+        session.observe_imu(quiet_packets(now + .04), now + .04)
         session.observe_image(self.reference_pixels, now + .04)
         session.tick(now + .04)
         self.assertIsNone(session.scheduler.active)
 
     def test_missing_camera_frames_abort_probing_even_with_fresh_imu(self):
-        session, now = self._armed_session()
+        session, now, quiet_packets = self._armed_session()
         for step in range(1, 110):
             stamp = now + step * .002
-            session.observe_imu(np.zeros(3), stamp)
+            session.observe_imu(quiet_packets(stamp), stamp)
             session.tick(stamp)
             if session.failed_reason:
                 break
