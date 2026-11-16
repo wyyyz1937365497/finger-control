@@ -222,6 +222,7 @@ class PoseEstimator:
         self._tvec: Optional[np.ndarray] = None
         self._extr_source: Optional[str] = None
         self._pnp_rmse: Optional[float] = None
+        self._vision_covariance: Optional[np.ndarray] = None
 
         # --- tunables --------------------------------------------------------
         self.pixel_sigma = float(cfg.get("pixel_sigma", 1.0))
@@ -301,6 +302,9 @@ class PoseEstimator:
         image_bgr: Optional[np.ndarray],
         imu_measurements: Optional[Dict[str, Dict[str, Any]]] = None,
         timestamp_s: Optional[float] = None,
+        *,
+        detections: Optional[Dict[int, np.ndarray]] = None,
+        joint_prior: Optional[Sequence[float]] = None,
     ) -> Dict[str, Any]:
         """One estimator step.  Returns q/qdot/status + observation quality.
 
@@ -314,7 +318,22 @@ class PoseEstimator:
         ``imu_sensors`` -- never silently filled in.
         """
         notes: List[str] = []
-        vis = self.detect_markers(image_bgr) if image_bgr is not None else {}
+        self._vision_covariance = None
+        if detections is not None and image_bgr is not None:
+            raise ValueError("supply image_bgr or precomputed detections, not both")
+        if detections is None:
+            vis = self.detect_markers(image_bgr) if image_bgr is not None else {}
+        else:
+            vis = {int(i): np.asarray(c, dtype=float).reshape(4, 2)
+                   for i, c in detections.items()}
+            if any(not np.isfinite(c).all() for c in vis.values()):
+                raise ValueError("marker corners must be finite")
+        if joint_prior is not None:
+            prior = np.asarray(joint_prior, dtype=float)
+            if (prior.shape != (self._n,) or not np.isfinite(prior).all()
+                    or np.any(prior < self._q_lo) or np.any(prior > self._q_hi)):
+                raise ValueError("joint_prior must be finite and inside model bounds")
+            self._q = prior.copy()
         known_vis = sorted(i for i in vis if i in self._marker_by_id)
         imu_packets = self._collect_imu(imu_measurements, timestamp_s, notes)
         gyro_packets = [p for p in imu_packets if p["gyro"] is not None]
@@ -356,7 +375,7 @@ class PoseEstimator:
             if sol.success and np.isfinite(rmse) and rmse <= self.max_pixel_rmse_px:
                 # Observability of all 4 DOF from the converged Jacobian
                 # (rows: pixel residuals px/sigma + gated accel direction).
-                sv = np.linalg.svd(np.asarray(sol.jac, dtype=float), compute_uv=False)
+                _, sv, Vt = np.linalg.svd(np.asarray(sol.jac, dtype=float), full_matrices=False)
                 if sv.size:
                     sv_min = float(sv[-1])
                     sv_floor = max(float(sv[0]) * 1e-6, self.obs_sv_min_px_per_rad)
@@ -365,6 +384,13 @@ class PoseEstimator:
                 else:  # pragma: no cover - jac always has 4 columns here
                     obs_rank = 0
                     obs_sv_min = 0.0
+                if sv.size:
+                    scale = max(1., float(sol.fun @ sol.fun) / max(1, len(sol.fun)-obs_rank))
+                    variances = np.full(self._n, 1.)
+                    observed = sv > sv_floor
+                    variances[observed] = scale / np.square(sv[observed])
+                    self._vision_covariance = (Vt.T * variances) @ Vt
+                    self._vision_covariance += self._pnp_joint_covariance(sol, active)
 
                 self._q = np.clip(sol.x, self._q_lo, self._q_hi)
                 fd = (self._q - q_prev) / dt if (dt is not None and self._ever_tracked) else None
@@ -700,6 +726,28 @@ class PoseEstimator:
                 self.qdot_limit_rad_s,
             )
 
+    def _pnp_joint_covariance(self, sol, active) -> np.ndarray:
+        """Propagate the current ID0 PnP's pixel uncertainty into the joint solve."""
+        if self._extr_source != "pnp":
+            return np.zeros((self._n, self._n))
+        board = self.marker_corners_world(np.zeros(self._n), 0)
+        _, board_jac = cv2.projectPoints(board, self._rvec, self._tvec, self._K, self._dist)
+        J0 = board_jac[:, :6] / self.pixel_sigma
+        _, singular, Vt = np.linalg.svd(J0, full_matrices=False)
+        camera_variances = np.full(6, 1e6)
+        observed = singular > max(1e-6, singular[0]*1e-8)
+        camera_variances[observed] = 1. / np.square(singular[observed])
+        camera_covariance = (Vt.T * camera_variances) @ Vt
+        Jcamera = np.zeros((len(sol.fun), 6))
+        row = 0
+        for marker, _ in active:
+            world = self.marker_corners_world(sol.x, marker)
+            _, jac = cv2.projectPoints(world, self._rvec, self._tvec, self._K, self._dist)
+            Jcamera[row:row+8] = -jac[:, :6] / self.pixel_sigma
+            row += 8
+        sensitivity = -np.linalg.pinv(sol.jac, rcond=1e-8) @ Jcamera
+        return sensitivity @ camera_covariance @ sensitivity.T
+
     def _propagate(
         self,
         dt: Optional[float],
@@ -749,6 +797,8 @@ class PoseEstimator:
             "status": status,
             "observed_ids": [int(i) for i in known_vis],
             "pixel_rmse": None if pixel_rmse is None else float(pixel_rmse),
+            "vision_covariance_rad2": (None if self._vision_covariance is None
+                                       else self._vision_covariance.tolist()),
             "camera_calibrated": self._rvec is not None,
             # -- extras for the runner / evaluation -------------------------
             "n_markers_used": int(n_used),

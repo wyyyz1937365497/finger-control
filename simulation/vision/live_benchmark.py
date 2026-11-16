@@ -114,6 +114,8 @@ def main() -> int:
     parser.add_argument("--standard", action="store_true", help="baseline SUBPIX detector only")
     parser.add_argument("--manifest", type=Path, default=ROOT.parent / "models/manifest.json")
     parser.add_argument("--output", type=Path, default=ROOT.parent / "results/jetson-aruco/live")
+    parser.add_argument("--calibrate-camera", type=Path,
+                        help="fit ONLY intrinsics/distortion from the existing known-size tags")
     args = parser.parse_args()
     if args.width <= 0 or args.height <= 0 or args.seconds <= 0:
         parser.error("--width, --height and --seconds must be positive")
@@ -130,6 +132,12 @@ def main() -> int:
     title = "ArUco + AprilTag quads - no neural networks - Q/Esc to exit"
     records, counts, all_seen = [], dict.fromkeys(expected, 0), 0
     unexpected, ambiguous = set(), set()
+    intrinsics = None
+    calibration_status = None
+    if args.calibrate_camera:
+        print("[calibration] Existing squares only: ID0=30mm, ID1..4=14mm. "
+              "Change viewing angles/distance and cover the image; no fixed camera extrinsics are saved.",
+              flush=True)
     started = time.monotonic()
     try:
         if args.show:
@@ -146,6 +154,21 @@ def main() -> int:
             for marker_id in expected:
                 counts[marker_id] += marker_id in detections
             all_seen += set(expected).issubset(detections)
+            if args.calibrate_camera:
+                if intrinsics is None:
+                    from finger_sim.camera_intrinsics import SquareTagCalibration
+                    intrinsics = SquareTagCalibration(
+                        {int(m["id"]): float(m["marker_size_m"]) for m in manifest["markers"]},
+                        (frame.shape[1], frame.shape[0]))
+                if intrinsics.observe(detections, camera.host_read_complete_s):
+                    calibration_status = intrinsics.calibrate()
+                    (args.output / "camera-calibration-live.json").write_text(
+                        json.dumps(calibration_status, indent=2)+"\n")
+                    print("[calibration] "+json.dumps(calibration_status), flush=True)
+                    if calibration_status["status"] == "ready":
+                        args.calibrate_camera.parent.mkdir(parents=True, exist_ok=True)
+                        args.calibrate_camera.write_text(json.dumps(calibration_status, indent=2)+"\n")
+                        print(f"CAMERA_INTRINSICS_READY {args.calibrate_camera}", flush=True)
             record = {"index": len(records), "ids": sorted(detections),
                       "corners": {str(i): c.tolist() for i, c in detections.items()},
                       "detection_ms": elapsed_ms, "diagnostics": diagnostics,
@@ -158,6 +181,9 @@ def main() -> int:
                     np.array(list(detections), np.int32).reshape(-1, 1))
             cv2.putText(frame, f"IDs {sorted(detections)} | all five {all_seen}/{len(records)}",
                         (25, 45), cv2.FONT_HERSHEY_SIMPLEX, 1., (0, 255, 255), 2)
+            if calibration_status is not None:
+                cv2.putText(frame, f"INTRINSICS: {calibration_status['status']} - move viewpoint",
+                            (25, 85), cv2.FONT_HERSHEY_SIMPLEX, .8, (0, 255, 255), 2)
             cv2.imwrite(str(args.output / "preview.jpg"), frame,
                         [cv2.IMWRITE_JPEG_QUALITY, 95])
             progress = {"frames": len(records), "elapsed_s": time.monotonic()-started,
@@ -168,6 +194,7 @@ def main() -> int:
                         "detection_ms": elapsed_ms, "diagnostics": diagnostics,
                         "mode": "standard" if args.standard else "high-recall",
                         "dropped_frames": camera.dropped_frames}
+            progress["intrinsic_calibration"] = calibration_status
             (args.output / "live.json").write_text(json.dumps(progress, indent=2)+"\n")
             print(json.dumps(progress), flush=True)
             if args.show:
@@ -177,6 +204,8 @@ def main() -> int:
                     break
             if len(records) == 1:
                 print("ARUCO_DETECTION_READY", flush=True)
+            if calibration_status is not None and calibration_status["status"] == "ready":
+                break
     finally:
         if args.show:
             cv2.destroyAllWindows()
@@ -191,6 +220,7 @@ def main() -> int:
         "per_marker": [{"id": i, "body": expected[i], "detected": n,
                         "detection_percent": 100*n/len(records)} for i, n in counts.items()],
         "unexpected_ids": sorted(unexpected), "ambiguous_ids": sorted(ambiguous),
+        "intrinsic_calibration": calibration_status,
         "limits": ["Pixel corners and detection availability only; no metric pose accuracy.",
                    "Expected-ID filtering is declared by the manifest, not inferred from image positions.",
                    "No cached/previous-frame corners are returned for a missing tag.",
@@ -198,6 +228,9 @@ def main() -> int:
     (args.output / "report.json").write_text(json.dumps(report, indent=2)+"\n")
     (args.output / "records.json").write_text(json.dumps(records, indent=2)+"\n")
     print("ARUCO_DETECTION_DONE "+json.dumps(report), flush=True)
+    if args.calibrate_camera and (calibration_status is None or calibration_status["status"] != "ready"):
+        print("CAMERA_CALIBRATION_INCOMPLETE: diverse real views are still required", flush=True)
+        return 2
     return 0
 
 

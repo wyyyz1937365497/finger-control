@@ -1,9 +1,9 @@
-"""ESP32 IMUALL -> the existing JointEkf -> kinematic CAD display.
+"""ESP32 IMUALL + optional calibrated marker vision -> JointEkf -> CAD display.
 
-The EKF and POSIX transport originate in ~/WS/finger-control on the remote
-workstation. No camera, motor controller, synthetic measurement or MjData
-sensor enters this path. Startup measures gyro bias; an optional measured
-motor-experiment profile supplies the channel mapping and full mount rotations.
+Serial is read in the foreground. Slow geometric vision runs in a monitored
+worker; delayed corrections replay the same EKF's IMU history. No motor
+controller, synthetic measurement or MjData sensor enters this path. Camera
+extrinsics are relocalized from current base-marker pixels, never persisted.
 """
 from __future__ import annotations
 
@@ -34,9 +34,19 @@ class LiveImuEstimator:
     """Relative-reference adapter for JointEkf, not another fusion algorithm."""
 
     def __init__(self, manifest, channel_joints=(1, 2, 3, 4),
-                 reference_deg=(0, 0, 0, 0), stationary_s=2.0, calibration=None):
+                 reference_deg=(0, 0, 0, 0), stationary_s=2.0, calibration=None,
+                 fusion_history_s=None):
         self.manifest = manifest
         self.calibration = None if calibration is None else validate_profile(manifest, calibration)
+        if fusion_history_s is not None and self.calibration is None:
+            raise ValueError("visual/IMU fusion requires measured IMU channel and mount calibration")
+        self.fusion_history_s = fusion_history_s
+        self.history = None
+        self.host_device_offset_s = None
+        self.filter_host_s = None
+        self.last_visual = None
+        self.history_resets = 0
+        self._stale_frozen = False
         self.channel_joints = tuple(channel_joints if calibration is None else calibration["channel_to_joint"])
         if sorted(self.channel_joints) != [1, 2, 3, 4]:
             raise ValueError("channel-joints must be a permutation of 1 2 3 4")
@@ -88,7 +98,8 @@ class LiveImuEstimator:
                              "R_body_sensor": R_bs.tolist(),
                              "gyro_bias_rad_s": bias.tolist(),
                              "mean_accel_m_s2": accel.tolist()})
-        self.ekf = JointEkf(self.manifest, assignments, estimate_bias=False)
+        self.ekf = JointEkf(self.manifest, assignments, estimate_bias=False,
+                           vision_reset_chi2=float("inf"))
         # User-declared startup reference, never a fake vision measurement.
         self.ekf.x[:4] = self.reference_q
         self.reference = {
@@ -128,6 +139,10 @@ class LiveImuEstimator:
                 new[channel] = (packet, accel, gyro, age)
                 self.last_stamp[channel] = stamp
                 self.samples[channel] += 1
+                if self.ekf is None:
+                    offset = float(packet["timestamp_s"]) - stamp*1e-6
+                    self.host_device_offset_s = (offset if self.host_device_offset_s is None
+                                                 else min(self.host_device_offset_s, offset))
 
         if self.ekf is None:
             for channel, (packet, accel, gyro, _) in new.items():
@@ -147,6 +162,8 @@ class LiveImuEstimator:
                 if stationary:
                     self._initialize()
                     self.last_device_s = max(p[0]["device_t_us"] for p in admitted.values()) * 1e-6
+                    self.filter_host_s = self.last_device_s + self.host_device_offset_s
+                    self._restart_history(self.filter_host_s)
                 else:
                     for w in self.windows:
                         w.clear()
@@ -157,12 +174,15 @@ class LiveImuEstimator:
         if new:
             device_s = max(p[0]["device_t_us"] for p in new.values()) * 1e-6
             dt = None if self.last_device_s is None else device_s - self.last_device_s
-            self.ekf.last_notes.clear()
-            if dt is not None and 0 < dt <= MAX_AGE_S:
+            if self.history is None:
+                self.ekf.last_notes.clear()
+            if dt is not None and 0 < dt <= MAX_AGE_S and self.history is None:
                 self.ekf.predict(dt)
             elif dt is not None and dt > MAX_AGE_S:
                 self.ekf.x[4:8] = 0
                 self.ekf.last_notes.append("gap_skipped_no_stale_extrapolation")
+                self.filter_host_s = device_s + self.host_device_offset_s
+                self._restart_history(self.filter_host_s)
             self.last_device_s = device_s
             measurements = []
             for channel, (_, accel, gyro, _) in new.items():
@@ -173,13 +193,70 @@ class LiveImuEstimator:
                     if np.linalg.norm(gyro - bias) <= self.ekf.gyro_static_rad_s:
                         gate = accel / max(norm, 1e-9)
                 measurements.append({"name": f"imu_ch{channel}", "gyro": gyro, "gate": gate})
-            self.ekf.update_imu(measurements)
+            self.filter_host_s = device_s + self.host_device_offset_s
+            if self.history is None:
+                self.ekf.update_imu(measurements)
+            else:
+                self.history.push_imu(self.filter_host_s, measurements)
+            self._stale_frozen = False
             self.updates += 1
         if not admitted:
             # A display must not animate from a remembered gyro after cable loss.
             self.ekf.x[4:8] = 0
+            if not self._stale_frozen:
+                self._restart_history(now_s)
+                self.filter_host_s = now_s
+                self._stale_frozen = True
         status = "imu_relative" if len(admitted) == 4 else "degraded" if admitted else "stale"
         return self._result(status, admitted, bool(new))
+
+    def _restart_history(self, timestamp_s):
+        if self.fusion_history_s is not None:
+            from .fusion_history import FixedLagFusion
+            self.history = FixedLagFusion(self.ekf, timestamp_s, self.fusion_history_s)
+            self.history_resets += 1
+
+    def update_vision(self, observation, *, time_uncertainty_s=0.1):
+        """Admit a solved, delayed visual observation to the same joint EKF."""
+        if not np.isfinite(time_uncertainty_s) or time_uncertainty_s < 0:
+            raise ValueError("camera time uncertainty must be finite and non-negative")
+        if self.history is None:
+            raise RuntimeError("visual fusion is not initialized")
+        rank = observation.get("obs_rank")
+        covariance = observation.get("vision_covariance_rad2")
+        reason = None
+        if not observation.get("camera_calibrated") or observation.get("pixel_rmse") is None:
+            reason = "no_current_camera_localization_or_visual_solve"
+        elif covariance is None or rank is None:
+            reason = "missing_visual_covariance"
+        elif not self.ekf._initialized and rank != self.ekf.n:
+            reason = "awaiting_full_visual_lock"
+        if reason is None:
+            covariance = np.asarray(covariance, dtype=float)
+            # Receive time is not exposure time. Explicit timing uncertainty
+            # weakens moving-image updates rather than pretending exact sync.
+            covariance = covariance + np.outer(self.ekf.qdot, self.ekf.qdot)*time_uncertainty_s**2
+            if covariance.shape != (self.ekf.n, self.ekf.n) or not np.isfinite(covariance).all():
+                reason = "invalid_visual_covariance"
+                accepted = False
+            elif (not self.ekf._initialized and np.linalg.eigvalsh(covariance).max() *
+                  self.ekf.vision_scale**2 >= self.ekf.vision_observable_var):
+                reason = "awaiting_well_conditioned_visual_lock"
+                accepted = False
+            else:
+                accepted = self.history.push_vision(
+                    float(observation["timestamp_s"]), observation["q_rad"], covariance,
+                    int(rank), str(observation["measurement_id"]))
+                if not accepted:
+                    reason = "ekf_or_history_rejected"
+        else:
+            accepted = False
+        self.last_visual = {"accepted": bool(accepted), "reason": reason,
+                            "timestamp_s": observation["timestamp_s"],
+                            "observed_ids": observation.get("observed_ids", []),
+                            "pixel_rmse": observation.get("pixel_rmse"), "obs_rank": rank,
+                            "time_uncertainty_s": time_uncertainty_s}
+        return bool(accepted)
 
     def _result(self, status, admitted, updated):
         result = {
@@ -192,6 +269,10 @@ class LiveImuEstimator:
             "camera_calibrated": False, "heading_observed": self.calibration is not None,
             "channel_mapping_verified": self.calibration is not None,
             "ekf": None if self.ekf is None else self.ekf.diagnostics(),
+            "filter_host_s": self.filter_host_s,
+            "host_device_offset_s": self.host_device_offset_s,
+            "vision": self.last_visual,
+            "fusion_history": None if self.history is None else self.history.diagnostics(),
         }
         return result
 
@@ -236,6 +317,12 @@ def main(argv=None):
                         help="declared J index for MPU0..3 when no calibration profile is supplied")
     parser.add_argument("--reference-pose-deg", type=float, nargs=4, default=None)
     parser.add_argument("--calibration", type=Path, help="profile.json from the bounded real-motor experiment")
+    parser.add_argument("--camera-url", help="optional Jetson TCP source through SSH")
+    parser.add_argument("--camera-intrinsics", type=Path, help="measured intrinsic-only camera profile")
+    parser.add_argument("--marker-calibration", type=Path, help="optional fitted marker-mount profile")
+    parser.add_argument("--vision-history-s", type=float, default=8.)
+    parser.add_argument("--camera-time-uncertainty-s", type=float, default=.1,
+                        help="assumed receive-to-exposure timing uncertainty, not measured latency")
     parser.add_argument("--manifest", type=Path, default=SIM_DIR / "models/manifest.json")
     parser.add_argument("--output", type=Path, default=SIM_DIR / "results/live-imu")
     args = parser.parse_args(argv)
@@ -243,6 +330,11 @@ def main(argv=None):
         parser.error("seconds must be finite and non-negative")
     manifest = json.loads(args.manifest.read_text())
     calibration = None if args.calibration is None else json.loads(args.calibration.read_text())
+    if args.camera_url and (args.camera_intrinsics is None or calibration is None):
+        parser.error("camera fusion requires --camera-intrinsics and a measured --calibration IMU profile")
+    if (not np.isfinite(args.vision_history_s) or args.vision_history_s <= 0
+            or not np.isfinite(args.camera_time_uncertainty_s) or args.camera_time_uncertainty_s < 0):
+        parser.error("vision history must be positive; camera timing uncertainty must be non-negative")
     if calibration is not None and args.channel_joints is not None:
         parser.error("--channel-joints cannot override a measured calibration")
     args.channel_joints = (calibration["channel_to_joint"] if calibration is not None
@@ -251,19 +343,23 @@ def main(argv=None):
         args.reference_pose_deg = (np.degrees(calibration["reference_q_rad"]).tolist()
                                    if calibration is not None else [0, 0, 0, 0])
     session = LiveImuEstimator(manifest, args.channel_joints,
-                               args.reference_pose_deg, args.stationary_s, calibration)
+                               args.reference_pose_deg, args.stationary_s, calibration,
+                               fusion_history_s=args.vision_history_s if args.camera_url else None)
     args.output.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     reset_requested = threading.Event()
     report = {"schema": "finger-live-imu-report-1", "port": args.port,
-              "estimator_source": "remote ~/WS/finger-control/simulation/finger_sim/ekf.py",
-              "camera_used": False, "mode": "imu_read_only",
+              "estimator_source": "finger_sim.ekf.JointEkf",
+              "camera_used": bool(args.camera_url),
+              "mode": "vision_imu_read_only" if args.camera_url else "imu_read_only",
               "channel_joints": args.channel_joints, "reference_pose_deg": args.reference_pose_deg}
     result = session.update({})
     last_status = None
     last_print = 0.0
     reference_saved = False
     model = data = viewer = None
+    vision = None
+    pending_visual = latest_visual = None
     if args.viewer:
         os.environ.setdefault("PYGLFW_LIBRARY_VARIANT", "x11")
         import mujoco
@@ -275,7 +371,8 @@ def main(argv=None):
         vadr = [model.jnt_dofadr[j] for j in joint_ids]
         data.qpos[qadr] = session.reference_q
         mujoco.mj_forward(model, data)
-    print(f"[imu] {args.port} @ {args.baud}; read-only, no camera, no ARM/MOVE/STOP", flush=True)
+    print(f"[imu] {args.port} @ {args.baud}; foreground serial, read-only, "
+          f"camera={args.camera_url}; no ARM/MOVE/STOP", flush=True)
     print(f"[reference] Keep the base fixed and all IMUs still for {args.stationary_s:g}s. "
           f"MPU0..3 -> J{args.channel_joints}; current pose = {args.reference_pose_deg} deg. "
           + ("Measured IMU mapping/mounts loaded. R refreshes bias at the reference pose."
@@ -284,8 +381,17 @@ def main(argv=None):
     transport = None
     try:
         with contextlib.ExitStack() as cleanup:
-            transport = SerialTransport(args.port, args.baud, stream_hz=20, auto_arm=False)
+            if args.camera_url:
+                from .vision import VisualObservations
+                vision = VisualObservations(
+                    manifest, args.camera_url, json.loads(args.camera_intrinsics.read_text()),
+                    args.output / "vision", session.reference_q,
+                    None if args.marker_calibration is None else json.loads(args.marker_calibration.read_text()))
+                cleanup.callback(vision.close)
+            transport = SerialTransport(args.port, args.baud, stream_hz=20,
+                                        auto_arm=False, threaded=False)
             cleanup.callback(transport.close)
+            cleanup.callback(transport.send, "STREAM 0")
             raw_log = cleanup.enter_context((args.output / "measurements.jsonl").open("w"))
             trace_file = cleanup.enter_context((args.output / "trace.csv").open("w", newline=""))
             trace = csv.writer(trace_file)
@@ -302,13 +408,41 @@ def main(argv=None):
                 if reset_requested.is_set():
                     resets = session.reference_resets + 1
                     session = LiveImuEstimator(manifest, args.channel_joints,
-                                               args.reference_pose_deg, args.stationary_s, calibration)
+                                               args.reference_pose_deg, args.stationary_s, calibration,
+                                               fusion_history_s=args.vision_history_s if args.camera_url else None)
                     session.reference_resets = resets
                     reference_saved = False
+                    pending_visual = latest_visual = None
                     reset_requested.clear()
                     print("[reference] R pressed; keep all IMUs still again", flush=True)
                 packets = transport.imu_packets(MAX_AGE_S)
                 result = session.update(packets, now)
+                if vision is not None:
+                    vision.set_prior(session.reference_q if session.ekf is None else session.ekf.q)
+                    observed = vision.take_latest()  # Propagates worker/decode errors to this foreground loop.
+                    if observed is not None:
+                        pending_visual = latest_visual = observed
+                    if (pending_visual is not None and session.history is not None
+                            and pending_visual["timestamp_s"] <= session.filter_host_s):
+                        accepted = session.update_vision(
+                            pending_visual, time_uncertainty_s=args.camera_time_uncertainty_s)
+                        raw_log.write(json.dumps({"host_s": now, "vision": pending_visual,
+                                                  "accepted": accepted})+"\n")
+                        pending_visual = None
+                    if session.ekf is not None:
+                        result.update({"q_rad": session.ekf.q.tolist(),
+                                       "qdot_rad_s": session.ekf.qdot.tolist(),
+                                       "ekf": session.ekf.diagnostics(), "vision": session.last_visual,
+                                       "fusion_history": session.history.diagnostics()})
+                    result["camera_calibrated"] = bool(
+                        latest_visual is not None and latest_visual["camera_calibrated"])
+                    result["camera_age_s"] = (None if latest_visual is None
+                                              else now-latest_visual["timestamp_s"])
+                    result["marker_mounts_source"] = vision.marker_mounts_source
+                    if len(result["fresh_channels"]) == 4 and session.ekf is not None:
+                        result["status"] = ("fused" if result["camera_calibrated"] and
+                                             session.last_visual is not None and
+                                             session.last_visual["accepted"] else "imu_predicted")
                 if session.ekf is None and now - started > 30 and session.reference_resets == 0:
                     raise RuntimeError("stationary reference not acquired in 30s; check four channels and hold still")
                 if session.reference is not None and not reference_saved:
@@ -334,7 +468,8 @@ def main(argv=None):
                     # set_texts takes the viewer mutex internally.
                     viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100,
                                       mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                                      "LIVE ESP32 IMU / NO CAMERA / READ ONLY\n"
+                                      ("LIVE ESP32 IMU + ArUco EKF / READ ONLY\n" if vision is not None
+                                       else "LIVE ESP32 IMU / NO CAMERA / READ ONLY\n") +
                                       "Status\nFresh channels\nJ1 J2 J3 J4 (deg)\nReference",
                                       "\n" + result["status"] + "\n"
                                       + str(result["fresh_channels"]) + "\n"
