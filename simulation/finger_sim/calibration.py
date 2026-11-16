@@ -52,7 +52,8 @@ from scipy.integrate import cumulative_trapezoid
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
-from .estimation import _Aruco, _invert
+from .estimation import _invert
+from .marker_detection import ArucoDetector
 from .kinematics import Kinematics
 
 __all__ = [
@@ -405,7 +406,7 @@ class CalibrationSession:
         self._markers = list(manifest["markers"])
         self._marker_by_id = {int(m["id"]): m for m in self._markers}
         self._expected_ids = sorted(self._marker_by_id)
-        self._aruco = _Aruco(str(manifest["marker_dictionary"]))
+        self._aruco = ArucoDetector(str(manifest["marker_dictionary"]))
 
         # pulse scheduler: shared bounds, calibration pulse duration
         pulse_s = float(cal["pulse_s"])

@@ -708,7 +708,7 @@ M2～M4 尚未激励，M1 反向也未完成，因此完整通道↔连杆、电
 
 后续测试授权：在电机供电已确认、机构就绪且没有未排除的保护/故障时，可直接执行既定限值内的电机测试，不再逐轮 ask。涉及固件上传仍须先断开 VM，上传后用 ask 确认恢复供电。触发保护后先停机分析，不把“可直接测试”解释为可忽略保护或自动放宽限值。
 
-## 无 ArUco 视觉选型：复杂背景仿真
+## 历史评测：无 ArUco 路线（当前不采用）
 
 新增离线评测入口 `simulation/finger_sim/vision_benchmark.py`；`simulation/vision/benchmark_features.py` 执行实际 KLT、XFeat、混合跟踪及 YOLOE，`simulation/finger_sim/vision_edge.py` 执行 CAD 边缘拟合。没有更换主固件、连接实物相机或启用电机。
 
@@ -746,9 +746,9 @@ M2～M4 尚未激励，M1 反向也未完成，因此完整通道↔连杆、电
 
 同色干扰最初也触发一次双视角误受理，已增加已识别标签的一致性门限：所有色点必须满足几何一致性，使用 1px 坐标噪声预算的 99% χ² 残差门限；可观测性只在几何内点上计算。该场景属于修复后的**回归验证**，不是独立留出；噪声预算也不是实物标定出的置信保证。最后一次留出集单/双视角中位处理时间约 16/29ms，不含渲染、图像 I/O、相机传输和实际融合，不等于实机帧率。
 
-### 推荐及边界
+### 历史结论及边界
 
-默认沿用现有单 RGB 相机：优先采用**非编码色点观测＋CAD 四自由度约束＋IMU**，而不是把 YOLOE/XFeat 的二维匹配当作关节真值。视觉校正长期漂移及位置，IMU 提供高频运动信息；视觉丢失时明确无有效视觉测量，不能把保持的旧姿态当新测量。IMU 融合、实际相机标定及实物色标验证尚未在本次实现/验证，不能据此开启视觉电机闭环。
+该轮仿真当时建议非编码色点观测＋CAD 四自由度约束＋IMU；**现已被下节 Jetson 实拍 ArUco/AprilTag 路线取代，不再扩展神经网络识别**。仿真的毫米误差不是实物精度承诺，不能据此开启视觉电机闭环。
 
 若要求复杂遮挡时仍持续获得完整四关节姿态，双视角更合适，但需第二台已标定、时间同步的相机；没有默认当前硬件具备。现实金属反光、动态曝光/白平衡、滚动快门及两视角相关遮挡仍是未验证风险。以上毫米误差仅为合成数据结果，不是实机精度承诺。
 
@@ -787,12 +787,35 @@ PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
 
 每个目录的 `report.json` 保存逐场景指标、假设及来源，`predictions.json` 保存逐帧受理状态；拒绝帧中保留的上一姿态不得作为有效输出。算法参考：[XFeat](https://github.com/verlab/accelerated_features)、[FoundationPose](https://github.com/NVlabs/FoundationPose)、[OpenCV 背景来源](https://github.com/opencv/opencv/tree/4.x/samples/data)。FoundationPose 是 RGB-D 刚体姿态路线，未作为现有单目四关节系统的即插即用方案。
 
-### 笔记本摄像头实测：1280×720 无 ArUco 检测
+### 历史：笔记本摄像头 1280×720 神经检测
 
-新增 `simulation/vision/live_benchmark.py`，直接复用 `benchmark_features.py` 的 YOLOE、XFeat、KLT、混合跟踪组件，在笔记本摄像头原生分辨率上运行；不打开串口、不启用电机，也不输出三维关节姿态。
+当时的 `simulation/vision/live_benchmark.py` 复用 YOLOE、XFeat、KLT、混合跟踪组件完成下面的实测；**该入口现已切换为纯 ArUco/AprilTag，不再加载神经模型**。
 
 相机为 `Integrated_Webcam_HD`，MJPG 1280×720@30；手动参考框 `630 30 175 550`。12.03s 共处理 66 帧（5.49Hz）。YOLOE 在 66/66 帧检出机械指，XFeat 每帧保留 96 个对应（达到上限截断），KLT 与混合跟踪同样为 96。耗时中位数：XFeat 提取 135.8ms、匹配 0.5ms、YOLOE 28.5ms；参考帧 XFeat 提取 171.2ms。
 
-实景置信度明显低于合成图：仿真的 `conf=0.25` 在该参考框下无任何检出，`conf=0.10` 时参考帧置信度约 0.18～0.24。因此 `live_benchmark.py` 的 `--conf` 默认 0.10，这是实景阈值，不能沿用仿真值，也未做误检率标定。预览和 YOLOE 参考掩膜见 `simulation/results/laptop-vision-hires/`。
+该次历史实测中，`conf=0.25` 在参考框下无检出，`conf=0.10` 时参考帧置信度约 0.18～0.24；未做误检率标定。当前入口不再提供这些神经检测参数。旧预览和参考掩膜保留在 `simulation/results/laptop-vision-hires/`。
 
-局限：测试为静态场景和手动 ROI 初始化，相机未标定；5.5Hz 只能用于演示/离线检查，不能直接做视觉电机闭环。后续需要实测动态运动、遮挡和真实色点标定，并明确该二维检测到四关节姿态的解算链路。
+该次测试仅为静态场景和手动 ROI 初始化，相机未标定，不能证明关节姿态精度；保留记录，不再继续该神经识别分支。
+
+## 当前视觉路线：Jetson ArUco＋AprilTag 四边形检测
+
+用户已确认当前识别效果足够，冻结检测方案，不再追加识别试验；下一步直接做 IMU＋图像 EKF 融合与虚拟机械指映射。神经网络不进入当前检测链；主固件仍为既有 IMU＋电机入口，未改动或启用电机。
+
+- 相机：`wyyyz@192.168.50.134` 的 Jetson Nano CSI，原生 3264×2464，经 SSH 隧道接收 H.264/Matroska。
+- 单一实拍入口仍为 `simulation/vision/live_benchmark.py`，现已移除神经检测分支及权重依赖，默认使用高检出率模式。
+- 共用检测器为 `simulation/finger_sim/marker_detection.py`：经典 SUBPIX、扩大自适应阈值窗口、AprilTag 四边形检测、ArUco3、多尺度、CLAHE/锐化。**字典始终是现有 `DICT_4X4_50`，不是把 ArUco 贴纸当作 AprilTag 家族解码。**
+- 新候选在未增强的原始像素上重新透视展开、检查黑边及编码，纠错不超过字典预算；同一 ID 出现在冲突位置时拒绝，不以期望位置或上一帧角点补齐。0～4 的 ID 范围来自既有 manifest，范围外候选单独记录，不混入四关节观测。
+- `estimation.py`、`calibration.py`、`motor_mapping.py` 已迁移到同一检测模块；这些原有消费者保持标准模式语义，避免把未经标定的实拍增强角点直接冒充已验证的三维测量。
+
+已完成的开发回归：同一段 12s 原生实拍视频抽样 63 帧，原标准模式 ID 0/1/4 均为 0/63，ID 2/3 均为 63/63；组合模式分别为 62/63、63/63、63/63、63/63、17/63。范围外候选 17/26/37 被过滤，数据和角点保留在 `simulation/results/jetson-aruco/`。这是开发集回归，不是独立泛化评测。随后实时预览已出现 ID 0～4 同时检出，用户确认当前画面效果足够；不把它扩写成长期 100% 成功率。
+
+```bash
+# 远端推流已有时只需建立隧道，不重复占用 CSI
+ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 wyyyz@192.168.50.134
+# 本机原生分辨率检测；Q/Esc/关闭窗口退出。--standard 可切回基线。
+QT_QPA_PLATFORM=xcb simulation/vision/.venv/bin/python -u \
+  simulation/vision/live_benchmark.py --show --seconds 900 \
+  --output simulation/results/jetson-aruco/live-recall
+```
+
+当前输出是标签 ID 和二维角点，不是已标定的毫米级姿态。SSH 接收/解码时间不是曝光时间；EKF 接入必须明确延迟、相机内外参、标记安装变换、IMU 通道及安装旋转的实物标定，不能拿仿真真值填补这些信息。检测器方法依据：[OpenCV DetectorParameters](https://docs.opencv.org/4.6.0/javadoc/org/opencv/aruco/DetectorParameters.html)。

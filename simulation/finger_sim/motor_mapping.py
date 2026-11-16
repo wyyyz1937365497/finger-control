@@ -64,7 +64,8 @@ from scipy.optimize import least_squares
 
 from .control import PulseCommand, PulseScheduler
 from .calibration import tip_imu
-from .estimation import _Aruco, _invert
+from .estimation import _invert
+from .marker_detection import ArucoDetector
 from .kinematics import Kinematics
 
 __all__ = ["MotorMapping", "MotorIdentificationSession", "PROFILE_SCHEMA"]
@@ -380,7 +381,7 @@ class MotorIdentificationSession:
         self._corners_m = {mid: np.asarray(self._marker_by_id[mid]["corners_marker_m"],
                                            dtype=float).reshape(4, 3)
                            for mid in self._expected_ids}
-        self._aruco = _Aruco(str(manifest["marker_dictionary"]))
+        self._aruco = ArucoDetector(str(manifest["marker_dictionary"]))
         self._joint_names = _manifest_joint_names(manifest)
         self.kin = Kinematics(manifest)
         self._gyro_gate = max(

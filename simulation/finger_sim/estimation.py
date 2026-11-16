@@ -78,6 +78,7 @@ except ImportError as _exc:  # pragma: no cover
     raise ImportError("finger_sim.estimation requires scipy") from _exc
 
 from .kinematics import Kinematics
+from .marker_detection import ArucoDetector
 
 __all__ = ["PoseEstimator", "detect_markers", "truth_world_from_camera"]
 
@@ -105,23 +106,6 @@ def _vec3(value: Any, name: str) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # aruco detection (OpenCV >= 4.7 / locked 4.14 API)
 # ---------------------------------------------------------------------------
-class _Aruco:
-    def __init__(self, dictionary_name: str):
-        dictionary = getattr(cv2.aruco, dictionary_name)
-        params = cv2.aruco.DetectorParameters()
-        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-        self._detector = cv2.aruco.ArucoDetector(
-            cv2.aruco.getPredefinedDictionary(dictionary), params
-        )
-
-    def detect(self, image_bgr: np.ndarray) -> Dict[int, np.ndarray]:
-        corners, ids, _ = self._detector.detectMarkers(image_bgr)
-        out: Dict[int, np.ndarray] = {}
-        if ids is None:
-            return out
-        for c, i in zip(corners, np.asarray(ids).reshape(-1)):
-            out[int(i)] = np.asarray(c, dtype=np.float64).reshape(4, 2)
-        return out
 
 
 def detect_markers(
@@ -133,7 +117,7 @@ def detect_markers(
     """
     if image_bgr is None:
         return {}
-    return _Aruco(dictionary_name).detect(image_bgr)
+    return ArucoDetector(dictionary_name).detect(image_bgr)
 
 
 def truth_world_from_camera(manifest: Dict[str, Any]) -> np.ndarray:
@@ -226,7 +210,7 @@ class PoseEstimator:
         self._obj0 = np.asarray(m0["corners_marker_m"], dtype=float).reshape(4, 1, 3)
 
         # --- aruco ---------------------------------------------------------
-        self._aruco = _Aruco(str(manifest["marker_dictionary"]))
+        self._aruco = ArucoDetector(str(manifest["marker_dictionary"]))
 
         # --- state ---------------------------------------------------------
         self._q = np.zeros(self._n)
