@@ -25,12 +25,29 @@ import torch
 from ultralytics import YOLOE
 from modules.xfeat import XFeat
 
+# YOLOE runs on CUDA on Windows, CPU elsewhere; XFeat stays on CPU.
+DEFAULT_DEVICE = "cuda:0" if sys.platform == "win32" else "cpu"
+DEFAULT_CAMERA = "0" if sys.platform == "win32" else "/dev/video0"
+
+
+def resolve_device(name):
+    """Fail loudly when CUDA is requested but unavailable; never fall back to CPU."""
+    if name.startswith("cuda") and not torch.cuda.is_available():
+        raise SystemExit(f"error: YOLOE device '{name}' requested but torch.cuda.is_available() "
+                         "is False; pass --device cpu or install a CUDA-enabled torch build")
+    return name
+
 
 class LatestCamera:
     """Single-slot capture: inference cannot build up an old-frame queue."""
 
     def __init__(self, device):
-        self.cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+        text = str(device)
+        if sys.platform == "win32" and not text.isdigit():
+            raise SystemExit(f"error: camera {device!r} must be an integer index on Windows, e.g. --camera 0")
+        # Windows uses DirectShow; Linux keeps the V4L2 path.
+        api = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_V4L2
+        self.cap = cv2.VideoCapture(int(text) if text.isdigit() else device, api)
         if not self.cap.isOpened():
             raise RuntimeError(f"cannot open {device}")
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
@@ -70,9 +87,10 @@ class LatestCamera:
 
 
 class LearnedVision:
-    def __init__(self, threads=4):
+    def __init__(self, threads=4, device=DEFAULT_DEVICE):
         torch.set_num_threads(threads)
         cv2.setNumThreads(1)
+        self.device = resolve_device(device)
         self.yolo = YOLOE(str(ROOT / "models/yoloe-26n-seg.pt"))
         self.xfeat = XFeat(top_k=768)
         self.reference = None
@@ -105,7 +123,7 @@ class LearnedVision:
         # Per official YOLOE API, refer_image persists the visual embeddings.
         self.yolo.predict(frame, refer_image=frame,
                           visual_prompts={"bboxes": box, "cls": np.array([0])},
-                          imgsz=416, conf=0.25, device="cpu", verbose=False)
+                          imgsz=416, conf=0.25, device=self.device, verbose=False)
         self.reference = frame.copy()
         self.box = box[0]
         self.features = features
@@ -122,7 +140,7 @@ class LearnedVision:
         output = frame.copy()
         features, xfeat_ms = self.extract(frame)
         points = features["keypoints"].cpu().numpy()
-        state = {"status": "select_reference", "xfeat_points": len(points),
+        state = {"device": self.device, "status": "select_reference", "xfeat_points": len(points),
                  "xfeat_ms": xfeat_ms, "yolo_ms": None,
                  "detections": [], "matches": 0, "inliers": 0,
                  "image_affine_2d": None, "is_3d_pose": False}
@@ -131,7 +149,9 @@ class LearnedVision:
         if self.reference is not None:
             started = time.perf_counter()
             result = self.yolo.predict(frame, imgsz=416, conf=0.25,
-                                        device="cpu", verbose=False)[0]
+                                        device=self.device, verbose=False)[0]
+            if self.device.startswith("cuda"):
+                torch.cuda.synchronize(self.device)  # CUDA timing needs a sync barrier
             state["yolo_ms"] = (time.perf_counter() - started) * 1000
             self.yolo_times.append(state["yolo_ms"])
             detections = result.boxes
@@ -190,7 +210,9 @@ def _window_is_open(title):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--camera", default="/dev/video0")
+    parser.add_argument("--camera", default=DEFAULT_CAMERA)
+    parser.add_argument("--device", default=DEFAULT_DEVICE,
+                        help="YOLOE torch device (default: cuda:0 on Windows, cpu elsewhere)")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--roi", nargs=4, type=int, metavar=("X", "Y", "WIDTH", "HEIGHT"),
                         help="initial visual example, in displayed 640x360 coordinates")
@@ -199,7 +221,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT.parent / "results/learned-vision")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    model = LearnedVision(args.threads)
+    model = LearnedVision(args.threads, device=args.device)
     camera = LatestCamera(args.camera)
     started = time.monotonic()
     previous_stamp = None
@@ -261,7 +283,7 @@ def main():
     finally:
         camera.close()
         cv2.destroyAllWindows()
-        state.update({"torch": torch.__version__, "opencv": cv2.__version__, "device": "cpu"})
+        state.update({"torch": torch.__version__, "opencv": cv2.__version__, "device": args.device})
         (args.output / "report.json").write_text(json.dumps(state, indent=2) + "\n")
     return 0 if frames else 1
 

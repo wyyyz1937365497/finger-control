@@ -18,7 +18,9 @@ separately in the "yolo" section: per frame it records detected, the
 highest-confidence box_xyxy (or null) and the actual predicted union mask
 saved as a PNG next to the output JSON (mask_path, or null). It is a 2-D
 detection-availability signal only: it is NOT 3-D pose and never gates the
-correspondence methods. Masks are predictions, never oracle/ground truth;
+correspondence methods. YOLOE runs on the requested --device (default
+cuda:0 on Windows, cpu elsewhere); a CUDA request without CUDA fails
+loudly. Masks are predictions, never oracle/ground truth;
 the reference robot mask is only used for reference-side filtering and the
 visual prompt, never per frame.
 
@@ -64,6 +66,17 @@ YOLO_IMGSZ = 416
 YOLO_CONF = 0.25
 
 METHODS = ("klt", "xfeat", "hybrid")
+
+# YOLOE runs on CUDA on Windows, CPU elsewhere; XFeat stays on CPU.
+DEFAULT_DEVICE = "cuda:0" if sys.platform == "win32" else "cpu"
+
+
+def resolve_device(name: str) -> str:
+    """Fail loudly when CUDA is requested but unavailable; never fall back to CPU."""
+    if name.startswith("cuda") and not torch.cuda.is_available():
+        raise SystemExit(f"error: YOLOE device '{name}' requested but torch.cuda.is_available() "
+                         "is False; pass --device cpu or install a CUDA-enabled torch build")
+    return name
 
 
 class CaseError(Exception):
@@ -166,8 +179,9 @@ class XFeatEngine:
 class YoloEngine:
     """YOLOE visual-prompt detection, prompted once per case (live.py API)."""
 
-    def __init__(self):
+    def __init__(self, device: str = DEFAULT_DEVICE):
         from ultralytics import YOLOE
+        self.device = resolve_device(device)
         self.model = YOLOE(str(ROOT / "models/yoloe-26n-seg.pt"))
 
     def set_prompt(self, reference_bgr: np.ndarray, box_xyxy: np.ndarray):
@@ -176,7 +190,7 @@ class YoloEngine:
                            visual_prompts={"bboxes": box_xyxy,
                                            "cls": np.array([0])},
                            imgsz=YOLO_IMGSZ, conf=YOLO_CONF,
-                           device="cpu", verbose=False)
+                           device=self.device, verbose=False)
 
     def detect(self, frame_bgr: np.ndarray):
         """Returns (detected, best box_xyxy or None, union mask 0/255 or None,
@@ -184,7 +198,9 @@ class YoloEngine:
         oracle; the reference mask is only used once per case for the prompt."""
         started = time.perf_counter()
         result = self.model.predict(frame_bgr, imgsz=YOLO_IMGSZ, conf=YOLO_CONF,
-                                    device="cpu", verbose=False)[0]
+                                    device=self.device, verbose=False)[0]
+        if self.device.startswith("cuda"):
+            torch.cuda.synchronize(self.device)  # CUDA timing needs a sync barrier
         elapsed = elapsed_ms(started)
         boxes = result.boxes
         detected = boxes is not None and len(boxes) > 0
@@ -322,18 +338,19 @@ def run_case(case: dict, xfeat: XFeatEngine | None, yolo: YoloEngine | None,
     return rows, yolo_frames
 
 
-def build_metadata(dataset_path: Path, threads: int) -> dict:
+def build_metadata(dataset_path: Path, threads: int, device: str = DEFAULT_DEVICE) -> dict:
     return {
         "dataset": str(dataset_path),
-        "device": "cpu",
+        "device": device,
         "threads": threads,
         "torch": torch.__version__,
         "opencv": cv2.__version__,
         "numpy": np.__version__,
         "environment_note":
-            f"CPU-only benchmark: torch {torch.__version__} (CPU build), "
+            f"benchmark: torch {torch.__version__} on YOLOE device {device}, "
             f"OpenCV {cv2.__version__}, numpy {np.__version__}; "
-            f"torch.set_num_threads({threads}), cv2.setNumThreads({threads}).",
+            f"torch.set_num_threads({threads}), cv2.setNumThreads({threads}); "
+            "XFeat runs on CPU.",
         "constants": {
             "max_correspondences_per_frame": MAX_CORRESPONDENCES,
             "xfeat_min_cossim": XFEAT_MIN_COSSIM,
@@ -389,6 +406,8 @@ def main() -> int:
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--device", default=DEFAULT_DEVICE,
+                        help="YOLOE torch device (default: cuda:0 on Windows, cpu elsewhere)")
     parser.add_argument("--no-save-masks", action="store_true",
                         help="skip writing predicted YOLOE union-mask PNGs")
     args = parser.parse_args()
@@ -405,11 +424,11 @@ def main() -> int:
     except Exception as error:  # keep klt usable if the model fails to load
         print(f"[xfeat unavailable] {error}", file=sys.stderr, flush=True)
     try:
-        yolo = YoloEngine()
+        yolo = YoloEngine(device=args.device)
     except Exception as error:  # detection check is optional
         print(f"[yolo unavailable] {error}", file=sys.stderr, flush=True)
 
-    metadata = build_metadata(args.dataset, args.threads)
+    metadata = build_metadata(args.dataset, args.threads, args.device)
     results = []
     yolo_results = []
 

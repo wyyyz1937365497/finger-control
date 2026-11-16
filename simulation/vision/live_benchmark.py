@@ -25,7 +25,12 @@ ROOT = Path(__file__).resolve().parent
 
 class Camera:
     def __init__(self, device, width, height):
-        self.cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+        text = str(device)
+        if sys.platform == "win32" and not text.isdigit():
+            raise SystemExit(f"error: camera {device!r} must be an integer index on Windows, e.g. --camera 0")
+        # Windows uses DirectShow; Linux keeps the V4L2 path.
+        api = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_V4L2
+        self.cap = cv2.VideoCapture(int(text) if text.isdigit() else device, api)
         if not self.cap.isOpened():
             raise RuntimeError(f"cannot open {device}")
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
@@ -50,10 +55,12 @@ class Camera:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--camera", default="/dev/video0")
+    parser.add_argument("--camera", default=("0" if sys.platform == "win32" else "/dev/video0"))
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--seconds", type=float, default=15.0)
+    parser.add_argument("--device", default=bench.DEFAULT_DEVICE,
+                        help="YOLOE torch device (default: cuda:0 on Windows, cpu elsewhere)")
     parser.add_argument("--roi", nargs=4, type=int, required=True,
                         metavar=("X", "Y", "WIDTH", "HEIGHT"),
                         help="reference box in native camera pixels")
@@ -70,7 +77,7 @@ def main() -> int:
     cv2.setNumThreads(1)
 
     xfeat = bench.XFeatEngine()
-    yolo = bench.YoloEngine()
+    yolo = bench.YoloEngine(device=args.device)
     camera = Camera(args.camera, args.width, args.height)
     records, yolo_records = [], []
     try:
@@ -190,7 +197,7 @@ def main() -> int:
         "xfeat_extract_ms_median": float(np.median([r["xfeat_extract_ms"] for r in records])),
         "xfeat_match_ms_median": float(np.median([r["xfeat_match_ms"] for r in records])),
         "yolo_ms_median": float(np.median([r["yolo_ms"] for r in yolo_records])),
-        "device": "cpu",
+        "device": args.device,
         "limits": ["2-D detection/correspondences only; no 3-D pose, joint angles or camera calibration",
                    "reference mask comes from YOLOE on the same reference frame, not an oracle",
                    "YOLOE prompt is a manual ROI; no automatic initialization claim"],

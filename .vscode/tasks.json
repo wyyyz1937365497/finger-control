@@ -3,51 +3,83 @@
   "tasks": [
     {
       "label": "finger: info（打印路径配置）",
-      "type": "shell",
-      "command": "python3 tools/fingerctl.py info",
+      "type": "process",
+      "command": "python3",
+      "windows": { "command": "${workspaceFolder}/.venv/Scripts/python.exe" },
+      "args": ["tools/fingerctl.py", "info"],
       "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": []
     },
     {
-      "label": "finger: 远程构建 (esp32s3_n16r8)",
-      "type": "shell",
-      "command": "python3 tools/fingerctl.py remote-build",
+      "label": "finger: 本地构建 (esp32s3_n16r8)",
+      "type": "process",
+      "command": "python3",
+      "windows": { "command": "${workspaceFolder}/.venv/Scripts/python.exe" },
+      "args": ["tools/fingerctl.py", "local-build"],
       "options": { "cwd": "${workspaceFolder}" },
-      "group": "build",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$gcc"]
+    },
+    {
+      "label": "finger: 远程构建 (esp32s3_n16r8)",
+      "type": "process",
+      "command": "python3",
+      "windows": { "command": "${workspaceFolder}/.venv/Scripts/python.exe" },
+      "args": ["tools/fingerctl.py", "remote-build"],
+      "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": []
     },
     {
       "label": "finger: 远程 native 测试",
-      "type": "shell",
-      "command": "python3 tools/fingerctl.py remote-test",
+      "type": "process",
+      "command": "python3",
+      "windows": { "command": "${workspaceFolder}/.venv/Scripts/python.exe" },
+      "args": ["tools/fingerctl.py", "remote-test"],
       "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": []
     },
     {
-      "label": "finger: 拉取产物并校验",
-      "type": "shell",
-      "command": "python3 tools/fingerctl.py fetch",
+      "label": "finger: 拉取远程产物并校验",
+      "type": "process",
+      "command": "python3",
+      "windows": { "command": "${workspaceFolder}/.venv/Scripts/python.exe" },
+      "args": ["tools/fingerctl.py", "fetch"],
       "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": []
     },
     {
       "label": "finger: 烧录（需确认电机断电）",
-      "type": "shell",
-      "command": "sh -c 'if test \"${input:pwrConfirm}\" = YES; then exec python3 tools/fingerctl.py flash --port \"${input:serialPort}\" --motor-power-off; else printf \"已取消：未确认电机电源断开\\n\" >&2; exit 1; fi'",
+      "type": "process",
+      "command": "python3",
+      "windows": { "command": "${workspaceFolder}/.venv/Scripts/python.exe" },
+      "args": ["tools/fingerctl.py", "flash", "--port", "${input:serialPort}", "--motor-power-off", "${input:pwrConfirm}"],
       "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": []
     },
     {
       "label": "finger: 只读安全 probe",
-      "type": "shell",
-      "command": "python3 tools/fingerctl.py probe --port \"${input:serialPort}\"",
+      "type": "process",
+      "command": "python3",
+      "windows": { "command": "${workspaceFolder}/.venv/Scripts/python.exe" },
+      "args": ["tools/fingerctl.py", "probe", "--port", "${input:serialPort}"],
       "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": []
     },
     {
       "label": "finger: 串口 monitor",
-      "type": "shell",
-      "command": "python3 tools/fingerctl.py monitor --port \"${input:serialPort}\"",
+      "type": "process",
+      "command": "python3",
+      "windows": { "command": "${workspaceFolder}/.venv/Scripts/python.exe" },
+      "args": ["tools/fingerctl.py", "monitor", "--port", "${input:serialPort}"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "finger: YOLO CUDA 视觉（摄像头）",
+      "type": "process",
+      "command": "uv",
+      "windows": { "command": "${workspaceFolder}/.venv/Scripts/uv.exe" },
+      "args": ["run", "--project", "simulation/vision", "python", "simulation/vision/live.py", "--device", "cuda:0"],
       "options": { "cwd": "${workspaceFolder}" },
       "problemMatcher": []
     }
@@ -56,7 +88,7 @@
     {
       "id": "serialPort",
       "type": "promptString",
-      "description": "串口端口（显式输入，如 /dev/serial/by-id/usb-1a86_USB_Single_Serial_5C4C215836-if00）",
+      "description": "串口端口（显式输入，如 Windows COM5；Linux /dev/ttyACM0）",
       "default": ""
     },
     {

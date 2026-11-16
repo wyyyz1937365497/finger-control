@@ -1,35 +1,42 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-fingerctl — finger-control 工作流工具（远程编译 / 远程测试 / 拉取产物 / 本地烧录 / 安全串口）
+fingerctl — finger-control 工作流工具（本地构建 / 远程编译 / 远程测试 / 拉取产物 / 本地烧录 / 安全串口）
 
 设计约定（与项目安全规则一致）：
   * 本脚本永不发送 ARM/MOVE；probe 只发送 HELP / STATUS / STOP。
-  * 本地烧录必须显式 --port，且必须显式 --motor-power-off 确认电机电源已断开。
+  * 本地烧录必须显式 --port，且必须显式 --motor-power-off（裸旗标或显式 YES）
+    确认电机电源已断开；local-build 等编译命令绝不触发上传。
   * 远程同步只做增量覆盖（rsync -a，绝不使用 --delete），目标固定在
     远程独立子目录，不触碰远程原有 STM32 工程。
-  * 只下载"构建成功"的产物：远程构建成功后才写入
-    .finger_manifest.sha256 / .finger_build_ok，fetch 校验 sha256 与时间戳，
-    缺一不可；flash 再校验一次并拒绝陈旧产物（可用 --allow-stale 强制）。
+  * 只烧录"构建成功"的产物：local-build 或 remote-build+fetch 成功后才写入
+    .finger_manifest.sha256 / .finger_build_ok；构建前先失效旧成功标记，
+    pio 失败 / 缺镜像 / 复制失败都不会留下可烧录的标记；flash 再校验一次
+    sha256 与时间戳，缺一不可，并拒绝陈旧产物（可用 --allow-stale 强制）。
 
 依赖：
   * Python 3.8+ 标准库。
+  * local-build：本机 pio（platformio）；flash：本机 esptool。工具解析顺序:
+    CLI 参数 > FINGERCTL_PIO / FINGERCTL_ESPTOOL > 仓库 .venv
+    （Windows: .venv/Scripts/*.exe，POSIX: .venv/bin/）> ~/.platformio/penv
+    > PATH。未安装时给出安装提示（见 tools/requirements-build.txt）。
   * pyserial（仅 probe / monitor --engine pyserial 需要）：自动复用
-    ~/.platformio/penv 内已有的 pyserial，不安装任何东西。
-  * 本机 pio / esptool：默认 ~/.platformio/penv/bin/ 下，可用参数或环境变量覆盖。
-  * 远程：免密 ssh（BatchMode）+ rsync + pio（默认用 stm32-platformio/.venv 里的）。
+    仓库 .venv 或 ~/.platformio/penv 内已有的 pyserial，不安装任何东西。
+  * 远程命令：免密 ssh（BatchMode）+ rsync + pio（默认用 stm32-platformio/.venv 里的）。
 
 所有路径均相对本脚本位置解析，与当前工作目录无关。
-本脚本及其用法未经实机验证；实机操作由主代理执行。
+烧录/串口等实机操作均需使用者显式执行。
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,10 +50,17 @@ ROOT = SCRIPT.parent.parent          # 工程根目录（tools/ 的上一级）
 ARTIFACTS_DEFAULT = ROOT / "artifacts"
 
 HOME = Path.home()
-PIO_DEFAULT = HOME / ".platformio" / "penv" / "bin" / "pio"
-ESPTOOL_DEFAULT = HOME / ".platformio" / "penv" / "bin" / "esptool"
-PENV_PY_DEFAULT = HOME / ".platformio" / "penv" / "bin" / "python"
-PENV_SITE_GLOB = HOME / ".platformio" / "penv" / "lib" / "python3.*" / "site-packages"
+IS_WINDOWS = os.name == "nt"
+BIN_SUBDIR = "Scripts" if IS_WINDOWS else "bin"   # venv/penv 的可执行文件目录
+EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
+VENV_DIR = ROOT / ".venv"                         # 仓库本地工具环境（解析优先）
+PENV_DIR = HOME / ".platformio" / "penv"          # PlatformIO 自带环境（兼容回退）
+PENV_PY_DEFAULT = PENV_DIR / BIN_SUBDIR / ("python" + EXE_SUFFIX)
+PENV_SITE_GLOB = (
+    PENV_DIR / "Lib" / "site-packages"
+    if IS_WINDOWS
+    else PENV_DIR / "lib" / "python3.*" / "site-packages"
+)
 
 ENV_ESP32 = "esp32s3_n16r8"
 ENV_NATIVE = "native"
@@ -146,6 +160,48 @@ def sha256_file(p: Path) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+# ---------------------------------------------------------------- 本机工具解析
+
+
+PIO_INSTALL_HINT = (
+    "本地构建需要 PlatformIO: py -3.10 -m pip install -r tools/requirements-build.txt\n"
+    "（全局安装亦可；或用 --pio / 环境变量 FINGERCTL_PIO 指定现有 pio 路径。）"
+)
+ESPTOOL_INSTALL_HINT = (
+    "本地烧录需要 esptool: py -3.10 -m pip install -r tools/requirements-build.txt\n"
+    "（全局安装亦可；或用 --esptool / 环境变量 FINGERCTL_ESPTOOL 指定现有 esptool 路径。）"
+)
+
+
+def local_tool_candidates(name: str):
+    """探测顺序: 仓库 .venv → ~/.platformio/penv；Windows 取 Scripts/*.exe，POSIX 取 bin/。"""
+    for base in (VENV_DIR, PENV_DIR):
+        yield base / BIN_SUBDIR / (name + EXE_SUFFIX)
+        if EXE_SUFFIX:
+            yield base / BIN_SUBDIR / name
+
+
+def find_local_tool(name: str, explicit=None):
+    """显式覆盖（CLI/env）→ 仓库 .venv → penv → PATH；找不到返回 None。"""
+    if explicit:
+        p = Path(explicit).expanduser()
+        return p if p.is_file() else None
+    for cand in local_tool_candidates(name):
+        if cand.is_file():
+            return cand
+    found = shutil.which(name)
+    return Path(found) if found else None
+
+
+def resolve_local_tool(name: str, explicit, hint: str) -> str:
+    tool = find_local_tool(name, explicit)
+    if tool is None:
+        if explicit:
+            die(f"指定的 {name} 不存在: {explicit}\n{hint}")
+        die(f"本机未找到 {name}（查找顺序: 仓库 .venv → {PENV_DIR} → PATH）。\n{hint}")
+    return str(tool)
 
 
 # ---------------------------------------------------------------- 同步与远程构建
@@ -260,6 +316,75 @@ def cmd_remote_test(args) -> None:
     if rc != 0:
         die(f"远程测试失败（env={args.env}）。")
     print(f"[fingerctl] 远程测试通过: env={args.env}")
+
+
+# ---------------------------------------------------------------- 本地构建
+
+
+def local_boot_app0(pio: str) -> Path:
+    """用 pio system info 查询真实 CORE_DIR（尊重 PLATFORMIO_CORE_DIR），
+    再取规范包路径 packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin。"""
+    r = run_capture([pio, "system", "info", "--json-output"], timeout=60)
+    if r.returncode != 0:
+        die("pio system info 失败:\n" + (r.stderr or "").strip())
+    try:
+        core = json.loads(r.stdout or "{}")["core_dir"]["value"]
+    except (ValueError, KeyError, TypeError):
+        die("无法解析 pio system info 输出中的 core_dir.value，"
+            "请检查 pio 版本（建议 platformio==6.1.19）。")
+    cand = Path(core) / BOOT_APP0_REL
+    if not cand.is_file():
+        die(
+            f"平台包中未找到 boot_app0.bin: {cand}\n"
+            "请先让 pio 安装平台包（跑一次构建或 pio pkg install -d <工程目录>），"
+            "或检查 PLATFORMIO_CORE_DIR 指向的 CORE_DIR 是否正确。"
+        )
+    return cand
+
+
+def invalidate_local_stamp(outdir: Path) -> None:
+    """构建前失效旧成功标记：此后任何失败都会让 flash 拒绝旧产物。"""
+    (outdir / STAMP_NAME).unlink(missing_ok=True)
+
+
+def finalize_local_artifacts(outdir: Path, images: dict, env: str) -> None:
+    """复制四镜像 → 写 sha256 manifest → 最后写成功标记。任何失败都不写标记。"""
+    outdir.mkdir(parents=True, exist_ok=True)
+    missing = [n for n, p in images.items() if not p.is_file() or p.stat().st_size == 0]
+    if missing:
+        die(f"构建产物不完整（缺失或为空: {', '.join(missing)}）。"
+            "成功标记已失效，flash 将拒绝旧产物。")
+    lines = []
+    for _, name in FLASH_LAYOUT:
+        src, dst = images[name], outdir / name
+        try:
+            shutil.copyfile(src, dst)
+        except OSError as e:
+            die(f"复制产物失败: {src} → {dst}: {e}。成功标记已失效，flash 将拒绝旧产物。")
+        lines.append(f"{sha256_file(dst)}  {name}")
+    (outdir / MANIFEST_NAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # 成功标记最后写（mtime 晚于所有镜像，供 fetch/flash 陈旧性检查）
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    (outdir / STAMP_NAME).write_text(f"{ts}\n{env}\n", encoding="utf-8")
+    print(f"[fingerctl] 构建成功标记与 sha256 清单已写入 {outdir}")
+
+
+def cmd_local_build(args) -> None:
+    outdir: Path = args.artifacts_dir
+    pio = resolve_local_tool("pio", args.pio, PIO_INSTALL_HINT)
+    invalidate_local_stamp(outdir)     # 失败不再留下可供 flash 使用的旧标记
+    if run_stream([pio, "run", "-d", str(ROOT), "-e", args.env]) != 0:
+        die(f"本地构建失败（env={args.env}）。成功标记已失效，请修复后重新 local-build。")
+    bdir = ROOT / ".pio" / "build" / args.env
+    images = {
+        "bootloader.bin": bdir / "bootloader.bin",
+        "partitions.bin": bdir / "partitions.bin",
+        "firmware.bin": bdir / "firmware.bin",
+        "boot_app0.bin": local_boot_app0(pio),
+    }
+    finalize_local_artifacts(outdir, images, args.env)
+    print(f"[fingerctl] 本地构建完成: env={args.env}, 产物目录={outdir}")
+    print("[fingerctl] 下一步: python tools/fingerctl.py flash --port <端口> --motor-power-off")
 
 
 # ---------------------------------------------------------------- fetch
@@ -409,7 +534,8 @@ def cmd_flash(args) -> None:
     stamp_path = outdir / STAMP_NAME
     if not manifest_path.is_file() or not stamp_path.is_file():
         die(
-            f"{outdir} 缺少 manifest/成功标记。请先 fetch（禁止烧录来源不明的产物）。"
+            f"{outdir} 缺少 manifest/成功标记。请先 local-build（本机构建）"
+            "或 remote-build + fetch（禁止烧录来源不明的产物）。"
         )
     expect = {}
     for line in manifest_path.read_text().splitlines():
@@ -419,7 +545,7 @@ def cmd_flash(args) -> None:
     for _, name in FLASH_LAYOUT:
         p = outdir / name
         if not p.is_file() or p.stat().st_size == 0:
-            die(f"产物缺失或为空: {p}，请先 fetch。")
+            die(f"产物缺失或为空: {p}，请先 local-build 或 remote-build + fetch。")
         if sha256_file(p) != expect.get(name):
             die(f"sha256 校验失败: {p}，请先 fetch。")
     stamp_m = stamp_path.stat().st_mtime
@@ -427,9 +553,9 @@ def cmd_flash(args) -> None:
     if src_m > stamp_m + 1 and not args.allow_stale:
         die(
             "源码比已下载产物新（源码可能在产物之后又被修改），疑似陈旧产物。\n"
-            "请重新 remote-build + fetch；若确要烧录旧产物，加 --allow-stale。"
+            "请重新 local-build 或 remote-build + fetch；若确要烧录旧产物，加 --allow-stale。"
         )
-    tool = str(args.esptool)
+    tool = resolve_local_tool("esptool", args.esptool, ESPTOOL_INSTALL_HINT)
     style = args.cmd_style or esptool_style(tool)
     write_cmd = "write-flash" if style == "kebab" else "write_flash"
     size_option = "--flash-size" if style == "kebab" else "--flash_size"
@@ -457,18 +583,28 @@ def ensure_pyserial():
     except ImportError:
         pass
     import glob as _glob
-    for sp in sorted(_glob.glob(str(PENV_SITE_GLOB))):
-        if sp not in sys.path:
-            sys.path.append(sp)
-    try:
-        import serial  # noqa: F401
-        return serial
-    except ImportError:
-        pass
-    if PENV_PY_DEFAULT.is_file() and not os.environ.get("_FINGERCTL_REEXEC"):
-        env = dict(os.environ, _FINGERCTL_REEXEC="1")
-        os.execv(str(PENV_PY_DEFAULT), [str(PENV_PY_DEFAULT), str(SCRIPT), *sys.argv[1:]])
-    die("pyserial 不可用且未找到 ~/.platformio/penv/bin/python。请检查本地 PlatformIO 安装。")
+    venv_site = (
+        VENV_DIR / "Lib" / "site-packages"
+        if IS_WINDOWS
+        else VENV_DIR / "lib" / "python3.*" / "site-packages"
+    )
+    for pattern in (str(venv_site), str(PENV_SITE_GLOB)):
+        for sp in sorted(_glob.glob(pattern)):
+            if sp not in sys.path:
+                sys.path.append(sp)
+        try:
+            import serial  # noqa: F401
+            return serial
+        except ImportError:
+            continue
+    # 最后手段: 用带 pyserial 的解释器重执行（仓库 .venv → penv）
+    venv_py = VENV_DIR / BIN_SUBDIR / ("python" + EXE_SUFFIX)
+    for py in (venv_py, PENV_PY_DEFAULT):
+        if py.is_file() and not os.environ.get("_FINGERCTL_REEXEC"):
+            env = dict(os.environ, _FINGERCTL_REEXEC="1")
+            os.execv(str(py), [str(py), str(SCRIPT), *sys.argv[1:]])
+    die("pyserial 不可用（仓库 .venv 与 ~/.platformio/penv 均未找到）。"
+        "请 pip install pyserial，或使用 monitor --engine pio。")
 
 
 def open_serial_quietly(serial, port: str, baud: int):
@@ -477,7 +613,8 @@ def open_serial_quietly(serial, port: str, baud: int):
     ser.port, ser.baudrate = port, baud
     ser.timeout, ser.write_timeout = 0.1, 2
     ser.dtr, ser.rts = False, False        # 关键: 打开前固定为无效电平
-    ser.exclusive = True                   # POSIX: 独占，避免与 monitor 抢端口
+    if os.name == "posix":                 # 独占端口是 POSIX 特性；Windows 无此参数
+        ser.exclusive = True
     ser.open()
     ser.dtr, ser.rts = False, False
     return ser
@@ -540,14 +677,12 @@ def cmd_probe(args) -> None:
 
 def cmd_monitor(args) -> None:
     if args.engine == "pio":
-        pio = Path(args.pio).expanduser()
-        if not pio.is_file():
-            die(f"未找到本地 pio: {pio}（可用 --pio 覆盖）")
+        pio = resolve_local_tool("pio", args.pio, PIO_INSTALL_HINT)
         # A project-aware monitor loads the ESP32 platform even without a
         # build. Use an empty config context so local compiler packages are
         # neither required nor downloaded.
         with tempfile.TemporaryDirectory(prefix="finger-monitor-") as context:
-            cmd = [str(pio), "device", "monitor", "-d", context,
+            cmd = [pio, "device", "monitor", "-d", context,
                    "--port", args.port, "--baud", str(args.baud),
                    "--rts", "0", "--dtr", "0"]
             rc = run_stream(cmd, cwd=context)
@@ -592,11 +727,15 @@ def cmd_info(_args) -> None:
     def chk(p: Path) -> str:
         return "OK " if p.exists() else "缺失"
 
+    pio = find_local_tool("pio", os.environ.get("FINGERCTL_PIO"))
+    esptool = find_local_tool("esptool", os.environ.get("FINGERCTL_ESPTOOL"))
+    venv_bin = VENV_DIR / BIN_SUBDIR
     rows = [
         ("工程根 ROOT", str(ROOT), "OK "),
         ("本地产物目录", str(ARTIFACTS_DEFAULT), chk(ARTIFACTS_DEFAULT)),
-        ("本机 pio", str(PIO_DEFAULT), chk(PIO_DEFAULT)),
-        ("本机 esptool", str(ESPTOOL_DEFAULT), chk(ESPTOOL_DEFAULT)),
+        ("pio(实际解析)", str(pio) if pio else "未找到", "OK " if pio else "缺失"),
+        ("esptool(实际解析)", str(esptool) if esptool else "未找到", "OK " if esptool else "缺失"),
+        ("venv 工具目录", str(venv_bin), chk(venv_bin)),
         ("penv python(含pyserial)", str(PENV_PY_DEFAULT), chk(PENV_PY_DEFAULT)),
         ("远程 host", REMOTE_HOST_DEFAULT, "-"),
         ("远程工程目录", REMOTE_DIR_DEFAULT, "-"),
@@ -642,6 +781,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    p = sub.add_parser("local-build", help="本机 pio 构建 4 镜像+sha256 清单+成功标记（产物可直接 flash，绝不自动上传）")
+    p.add_argument("--env", default=ENV_ESP32, help=f"构建环境（默认 {ENV_ESP32}）")
+    p.add_argument("--pio", default=None,
+                   help="本机 pio 路径（默认自动探测: 仓库 .venv → ~/.platformio/penv → PATH，env FINGERCTL_PIO）")
+    p.add_argument("--artifacts-dir", type=Path, default=ARTIFACTS_DEFAULT)
+    p.set_defaults(fn=cmd_local_build)
+
     p = sub.add_parser("remote-build", help="rsync 同步源码到远程并用远程 pio 构建 esp32s3_n16r8")
     add_remote_opts(p)
     add_sync_opt(p)
@@ -660,13 +806,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--artifacts-dir", type=Path, default=ARTIFACTS_DEFAULT)
     p.set_defaults(fn=cmd_fetch)
 
-    p = sub.add_parser("flash", help="本机 esptool 烧录（必须 --port 与 --motor-power-off）")
-    p.add_argument("--port", required=True, help="串口设备，如 /dev/serial/by-id/… 或 /dev/ttyACM0")
-    p.add_argument("--motor-power-off", action="store_true",
-                   help="确认电机电源 VM 5V 已断开、仅 USB 供电（必选，安全开关）")
+    p = sub.add_parser("flash", help="本机 esptool 烧录本地构建或 fetch 的产物（必须 --port 与 --motor-power-off）")
+    p.add_argument("--port", required=True,
+                   help="串口设备，显式指定（Windows 如 COM5；POSIX 如 /dev/ttyACM0 或 /dev/serial/by-id/…）")
+    p.add_argument("--motor-power-off", nargs="?", const="YES", choices=("YES",), default=None,
+                   help="确认电机电源 VM 5V 已断开、仅 USB 供电（必选，安全开关；裸旗标或显式 YES）")
     p.add_argument("--baud", type=int, default=921600, help="烧录波特率（默认 921600）")
-    p.add_argument("--esptool", default=str(ESPTOOL_DEFAULT),
-                   help=f"esptool 路径（默认 {ESPTOOL_DEFAULT}，env FINGERCTL_ESPTOOL）")
+    p.add_argument("--esptool", default=None,
+                   help="esptool 路径（默认自动探测: 仓库 .venv → ~/.platformio/penv → PATH，env FINGERCTL_ESPTOOL）")
     p.add_argument("--cmd-style", choices=("kebab", "snake"), default=None,
                    help="esptool 子命令风格：v5+=kebab(write-flash)，v4=snake(write_flash)；默认自动探测")
     p.add_argument("--artifacts-dir", type=Path, default=ARTIFACTS_DEFAULT)
@@ -684,7 +831,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", required=True, help="串口设备（必须显式指定）")
     p.add_argument("--baud", type=int, default=BAUD_DEFAULT)
     p.add_argument("--engine", choices=("pio", "pyserial"), default="pio")
-    p.add_argument("--pio", default=str(PIO_DEFAULT), help="本机 pio 路径")
+    p.add_argument("--pio", default=None,
+                   help="本机 pio 路径（默认自动探测: 仓库 .venv → ~/.platformio/penv → PATH，env FINGERCTL_PIO）")
     p.set_defaults(fn=cmd_monitor)
 
     p = sub.add_parser("info", help="打印解析后的路径/主机/布局配置")
@@ -694,11 +842,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    # 环境变量覆盖 esptool 默认路径
-    esptool_env = os.environ.get("FINGERCTL_ESPTOOL")
     args = build_parser().parse_args()
-    if esptool_env and getattr(args, "esptool", None) == str(ESPTOOL_DEFAULT):
-        args.esptool = esptool_env
+    # 工具路径优先级: CLI 参数 > FINGERCTL_PIO / FINGERCTL_ESPTOOL 环境变量 > 自动探测
+    if getattr(args, "pio", None) is None:
+        args.pio = os.environ.get("FINGERCTL_PIO")
+    if getattr(args, "esptool", None) is None:
+        args.esptool = os.environ.get("FINGERCTL_ESPTOOL")
     args.fn(args)
 
 

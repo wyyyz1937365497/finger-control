@@ -2,23 +2,66 @@
 
 单指四电机控制固件（ESP32-S3 + 2×TB6612），外加四自由度仿真、装配校准、电机接线辨识和相机采集工具。
 
+## Windows 本地构建与 CUDA 视觉
+
+`local-build-windows` 分支使用本机编译，不要求连接合作方的构建服务器；原有 `remote-build`、`remote-test`、`fetch` 仍保留为可选流程。以下 PowerShell 命令均在仓库根目录执行。
+
+### 固件环境与编译
+
+```powershell
+py -3.10 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r tools/requirements-build.txt
+.\.venv\Scripts\python.exe tools/fingerctl.py local-build
+```
+
+需要 Python 3.10 和网络；PlatformIO 首次构建自动下载 `espressif32@6.12.0`、Arduino core 2.0.17 及 ESP32-S3 交叉编译器。不需要 WSL、Visual Studio C++ 或远端 SSH/rsync。编译不连接开发板，也不上传固件。
+
+成功后 `.pio/build/esp32s3_n16r8/` 保存 ELF 等构建结果，`artifacts/` 保存四个烧录镜像、完整性清单和成功标记。失败构建会撤销该输出目录的成功标记，不能继续烧录旧产物。VS Code 打开本仓库后，**Ctrl+Shift+B** 默认执行本地构建。
+
+烧录与编译分开；仅在确认 VM 电机电源断开、仅 USB 供电后手动执行（将 `COM5` 替换为实际串口）：
+
+```powershell
+.\.venv\Scripts\python.exe tools/fingerctl.py flash --port COM5 --motor-power-off
+.\.venv\Scripts\python.exe tools/fingerctl.py probe --port COM5
+.\.venv\Scripts\python.exe tools/fingerctl.py monitor --port COM5
+```
+
+Windows 需安装与开发板 USB-UART 桥匹配的驱动；Linux udev 规则不适用于 Windows。原 `native` C++ 逻辑测试仍需主机 C++17 编译器，与 ESP32 交叉编译工具链不同。
+
+### YOLO 使用 NVIDIA CUDA
+
+视觉继续使用 `simulation/vision/.venv` 的独立 Python 3.11 环境，不与固件 `.venv` 混装：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install uv==0.13.8
+.\.venv\Scripts\uv.exe sync --project simulation/vision
+.\.venv\Scripts\uv.exe run --project simulation/vision python simulation/vision/setup_models.py
+.\.venv\Scripts\uv.exe run --project simulation/vision python simulation/vision/live.py --device cuda:0
+```
+
+uv 可自动下载所需 Python 3.11；模型准备脚本需要访问上游权重和 XFeat 源码。项目普通依赖默认走 [USTC](https://mirrors.ustc.edu.cn/pypi/simple)；`torch`/`torchvision` 单独走南京大学镜像，Windows 使用 [CUDA 12.8 wheel](https://mirror.nju.edu.cn/pytorch/whl/cu128)，Linux 保留 [CPU wheel](https://mirror.nju.edu.cn/pytorch/whl/cpu)。CUDA wheel 支持本机 RTX 5060 系列；只需要兼容的 NVIDIA 驱动，不要求另装完整 CUDA Toolkit。
+
+Windows 下 YOLO 默认使用 `cuda:0`，请求 CUDA 但不可用会报错，不静默退回 CPU；仅排障时显式传 `--device cpu`。Windows 相机默认索引 `0`，Linux 仍可使用 `/dev/video0`。此入口是二维视觉检测，不连接串口或启动电机。
+
+Pixi 仿真、实机 IMU 上位机和历史平板 FIFO 相机链路仍有 Linux 依赖，本分支的 Windows 固件/CUDA 视觉适配不改变这些环境。
+
 ## 1. 快速事实
 
 | 项目 | 值 |
 |---|---|
-| 本地源码 | `/home/wyyyz/WS/finger-control` |
+| 本地源码 | 当前检出目录；本分支面向 Windows 本地构建 |
 | 远程构建 | `wyyyz@10.126.126.10:/home/wyyyz/WS/stm32-platformio/finger-control` |
 | 远程 PlatformIO | `/home/wyyyz/WS/stm32-platformio/.venv/bin/pio` |
 | 远程 PIO core | `PLATFORMIO_CORE_DIR=/home/wyyyz/WS/stm32-platformio/.platformio` |
-| 本机 PlatformIO | `~/.platformio/penv/bin/pio`（`~/.local/bin/pio`） |
-| 本机 esptool | `~/.platformio/penv/bin/esptool` |
+| 本机 PlatformIO | `.venv/Scripts/pio.exe`（Windows）；自动识别项目虚拟环境 |
+| 本机 esptool | `.venv/Scripts/esptool.exe`（Windows）；可显式覆盖 |
 | 目标板 | ESP32-S3-DevKitC-1 N16R8，16MB flash，8MB OPI PSRAM |
-| 串口 | CH343 USB-UART，`/dev/ttyACM0`，115200 8N1 |
+| 串口 | CH343 USB-UART，Windows `COMx` / Linux `/dev/ttyACM0`，115200 8N1 |
 | 固件框架 | `espressif32@6.12.0`，Arduino core 2.0.17 |
 | 纯逻辑测试 | `native@1.2.1` + Unity |
 | 固定主程序 | `src/main.cpp`：IMU＋电机；`esp32s3_n16r8` 常规参数，`imu_motor_calibration` 受限参数；相机是上位机可选输入 |
 
-本机只负责串口监视和 esptool 烧录；ESP32 固件在远程编译。本机不安装 ESP32 platform/framework/toolchain。
+本分支默认在本机安装 ESP32 platform/framework/toolchain 并编译；原有远程编译流程见 5.2，作为合作方工作流保留。
 
 ## 2. 目录
 
@@ -300,7 +343,7 @@ pio device list
 
 规则文件名必须排在 `71-seat.rules` 之前，否则 uaccess ACL 不生效。
 
-### 5.2 远程编译 + 本地烧录
+### 5.2 可选：Linux 远程编译 + 本地烧录
 
 ```bash
 # 完整固件
@@ -344,10 +387,10 @@ python3 tools/fingerctl.py monitor --port /dev/ttyACM0
 ```
 
 - `probe` 只发送 STOP/HELP/STATUS，检查 `armed=0 active=0`，不发送 ARM/MOVE。
-- `probe`/`monitor`/`flash` 都需要 `/dev/ttyACM0` 空闲；CuteCom 先断开。
+- `probe`/`monitor`/`flash` 都需要串口空闲；Windows 使用实际 `COMx`，Linux 使用实际 `/dev/ttyACM0`；其他串口终端先断开。
 - `monitor` 调用本机 `pio device monitor`，使用空的临时配置目录，不加载 ESP32 编译平台。
 - 备用终端：`--engine pyserial`。
-- 本机 `pio` 只用于监视；不要在本机执行 `pio run -t upload`，那会重新下载 ESP32 工具链。
+- 本地编译使用 `local-build`；烧录仍通过带断电确认和产物校验的 `fingerctl flash`，不要用 `pio run -t upload` 绕过这些检查。
 
 `python3 tools/fingerctl.py info` 查看路径配置；主机、目录、PIO 路径可用 `FINGERCTL_*` 环境变量覆盖。
 
@@ -445,7 +488,7 @@ pixi run --manifest-path simulation/pixi.toml imu-record --port /dev/ttyACM0
 
 ### 6.1.2 笔记本视觉：YOLOE + XFeat
 
-视觉入口在 `simulation/vision/`，用 **uv** 单独管理 Python 3.11 环境，不修改已有 Pixi 仿真环境。uv 已加入 `~/.bashrc` 和 `~/.zshrc`；默认 PyPI 源在 `~/.config/uv/uv.toml` 配为 USTC，项目中的 PyTorch/torchvision 使用官方 CPU 专用索引。
+视觉入口在 `simulation/vision/`，用 **uv** 单独管理 Python 3.11 环境，不修改已有 Pixi 仿真环境。普通依赖使用 USTC，PyTorch/torchvision 使用南京大学镜像；Windows 默认 CUDA 12.8，Linux 保留 CPU。安装与启动命令见本文开头，源配置位于 `simulation/vision/pyproject.toml`。
 
 从仓库根目录运行：
 
@@ -455,7 +498,7 @@ uv run --project simulation/vision python simulation/vision/setup_models.py
 uv run --project simulation/vision python simulation/vision/live.py
 ```
 
-使用 `/dev/video0`，显示/推理图像为 640×360；CPU 默认 4 线程。按 **R** 框选机械手并按 Enter，建立视觉参考；**C** 清除参考，**Q/Esc** 或窗口关闭按钮正常退出（状态码 0）。黄色框/区域是 [YOLOE-26n](https://docs.ultralytics.com/models/yoloe/) 的视觉提示检测/分割；绿色点是 [XFeat](https://github.com/verlab/accelerated_features) 学习特征，紫色线是经二维 RANSAC 筛选的参考帧对应。
+Windows 相机默认索引 `0`，Linux 默认 `/dev/video0`；显示/推理图像为 640×360，CPU 侧默认 4 线程。`--device cuda:0` 显式选择 NVIDIA GPU，`--device cpu` 显式选择 CPU。按 **R** 框选机械手并按 Enter，建立视觉参考；**C** 清除参考，**Q/Esc** 或窗口关闭按钮正常退出（状态码 0）。黄色框/区域是 [YOLOE-26n](https://docs.ultralytics.com/models/yoloe/) 的视觉提示检测/分割；绿色点是 [XFeat](https://github.com/verlab/accelerated_features) 学习特征，紫色线是经二维 RANSAC 筛选的参考帧对应。
 
 不使用人体 YOLO Pose 的关键点冒充机械关节。这里输出的是检测和二维图像对应，尚未作为三维视觉观测送入 EKF；现有贴纸也可能贡献 XFeat 特征，不能据此宣称已验证无标记姿态估计。
 
