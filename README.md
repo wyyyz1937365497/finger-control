@@ -452,3 +452,13 @@ PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
 ```
 
 每个目录的 `report.json` 保存逐场景指标、假设及来源，`predictions.json` 保存逐帧受理状态；拒绝帧中保留的上一姿态不得作为有效输出。算法参考：[XFeat](https://github.com/verlab/accelerated_features)、[FoundationPose](https://github.com/NVlabs/FoundationPose)、[OpenCV 背景来源](https://github.com/opencv/opencv/tree/4.x/samples/data)。FoundationPose 是 RGB-D 刚体姿态路线，未作为现有单目四关节系统的即插即用方案。
+
+### 笔记本摄像头实测：1280×720 无 ArUco 检测
+
+新增 `simulation/vision/live_benchmark.py`，直接复用 `benchmark_features.py` 的 YOLOE、XFeat、KLT、混合跟踪组件，在笔记本摄像头原生分辨率上运行；不打开串口、不启用电机，也不输出三维关节姿态。
+
+相机为 `Integrated_Webcam_HD`，MJPG 1280×720@30；手动参考框 `630 30 175 550`。12.03s 共处理 66 帧（5.49Hz）。YOLOE 在 66/66 帧检出机械指，XFeat 每帧保留 96 个对应（达到上限截断），KLT 与混合跟踪同样为 96。耗时中位数：XFeat 提取 135.8ms、匹配 0.5ms、YOLOE 28.5ms；参考帧 XFeat 提取 171.2ms。
+
+实景置信度明显低于合成图：仿真的 `conf=0.25` 在该参考框下无任何检出，`conf=0.10` 时参考帧置信度约 0.18～0.24。因此 `live_benchmark.py` 的 `--conf` 默认 0.10，这是实景阈值，不能沿用仿真值，也未做误检率标定。预览和 YOLOE 参考掩膜见 `simulation/results/laptop-vision-hires/`。
+
+局限：测试为静态场景和手动 ROI 初始化，相机未标定；5.5Hz 只能用于演示/离线检查，不能直接做视觉电机闭环。后续需要实测动态运动、遮挡和真实色点标定，并明确该二维检测到四关节姿态的解算链路。
