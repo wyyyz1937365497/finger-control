@@ -35,10 +35,11 @@ class LiveImuEstimator:
 
     def __init__(self, manifest, channel_joints=(1, 2, 3, 4),
                  reference_deg=(0, 0, 0, 0), stationary_s=2.0, calibration=None,
-                 fusion_history_s=None):
+                 fusion_history_s=None, allow_declared_mounts=False):
         self.manifest = manifest
         self.calibration = None if calibration is None else validate_profile(manifest, calibration)
-        if fusion_history_s is not None and self.calibration is None:
+        self.declared_mounts = bool(calibration is None and allow_declared_mounts)
+        if fusion_history_s is not None and self.calibration is None and not self.declared_mounts:
             raise ValueError("visual/IMU fusion requires measured IMU channel and mount calibration")
         self.fusion_history_s = fusion_history_s
         self.history = None
@@ -109,7 +110,9 @@ class LiveImuEstimator:
             "channel_mapping_verified": self.calibration is not None,
             "heading_observed": self.calibration is not None,
             "mount_source": ("motor_probe_profile" if self.calibration is not None
+                             else "declared_nominal_manifest" if self.declared_mounts
                              else "stationary_gravity_alignment_to_nominal_heading"),
+            "declared_unverified": self.declared_mounts,
             "base_assumption": "fixed, no base IMU",
             "channels": channels,
         }
@@ -321,6 +324,8 @@ def main(argv=None):
     parser.add_argument("--camera-intrinsics", type=Path, help="measured intrinsic-only camera profile")
     parser.add_argument("--marker-calibration", type=Path, help="optional fitted marker-mount profile")
     parser.add_argument("--vision-history-s", type=float, default=8.)
+    parser.add_argument("--allow-declared-mounts", action="store_true",
+                        help="interim fusion with nominal manifest mounts; reported unverified")
     parser.add_argument("--camera-time-uncertainty-s", type=float, default=.1,
                         help="assumed receive-to-exposure timing uncertainty, not measured latency")
     parser.add_argument("--manifest", type=Path, default=SIM_DIR / "models/manifest.json")
@@ -330,8 +335,10 @@ def main(argv=None):
         parser.error("seconds must be finite and non-negative")
     manifest = json.loads(args.manifest.read_text())
     calibration = None if args.calibration is None else json.loads(args.calibration.read_text())
-    if args.camera_url and (args.camera_intrinsics is None or calibration is None):
-        parser.error("camera fusion requires --camera-intrinsics and a measured --calibration IMU profile")
+    if args.camera_url and (args.camera_intrinsics is None
+                            or (calibration is None and not args.allow_declared_mounts)):
+        parser.error("camera fusion requires --camera-intrinsics and a measured --calibration IMU "
+                     "profile (or explicit --allow-declared-mounts)")
     if (not np.isfinite(args.vision_history_s) or args.vision_history_s <= 0
             or not np.isfinite(args.camera_time_uncertainty_s) or args.camera_time_uncertainty_s < 0):
         parser.error("vision history must be positive; camera timing uncertainty must be non-negative")
@@ -344,7 +351,8 @@ def main(argv=None):
                                    if calibration is not None else [0, 0, 0, 0])
     session = LiveImuEstimator(manifest, args.channel_joints,
                                args.reference_pose_deg, args.stationary_s, calibration,
-                               fusion_history_s=args.vision_history_s if args.camera_url else None)
+                               fusion_history_s=args.vision_history_s if args.camera_url else None,
+                               allow_declared_mounts=args.allow_declared_mounts)
     args.output.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     reset_requested = threading.Event()
@@ -409,7 +417,8 @@ def main(argv=None):
                     resets = session.reference_resets + 1
                     session = LiveImuEstimator(manifest, args.channel_joints,
                                                args.reference_pose_deg, args.stationary_s, calibration,
-                                               fusion_history_s=args.vision_history_s if args.camera_url else None)
+                                               fusion_history_s=args.vision_history_s if args.camera_url else None,
+                                               allow_declared_mounts=args.allow_declared_mounts)
                     session.reference_resets = resets
                     reference_saved = False
                     pending_visual = latest_visual = None

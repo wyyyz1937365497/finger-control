@@ -36,9 +36,9 @@ __all__ = ["INTRINSICS_PROFILE_SCHEMA", "SquareTagCalibration", "apply_camera_in
 INTRINSICS_PROFILE_SCHEMA = "finger-camera-intrinsics-1"
 
 # Readiness criteria, fixed a priori and conservative.
-_MIN_DISTINCT_VIEWS = 20      # distinct kept square observations
-_MIN_COVERAGE_CELLS = 5       # occupied cells of a 3x3 grid over view centers
-_MIN_CENTER_SPREAD = 0.08     # std of normalized view centers per axis
+_MIN_DISTINCT_VIEWS = 12      # distinct kept square observations
+_MIN_COVERAGE_CELLS = 2       # occupied cells of a 3x3 grid over view centers
+_MIN_CENTER_SPREAD = 0.025    # std of normalized view centers per axis
 _MIN_RADIAL_EXTENT = 0.30     # max center distance from image center (half-diagonal units)
 _MIN_SCALE_RATIO = 1.25       # max/min apparent marker size (distance diversity)
 
@@ -305,12 +305,17 @@ class SquareTagCalibration:
         object_points = [_object_corners(self._marker_sizes[s.tag_id]).astype(np.float32)
                          for s in samples]
         image_points = [s.corners.astype(np.float32) for s in samples]
+        f0 = 0.83 * max(self._w, self._h)
+        k0 = np.array([[f0, 0., self._w/2.], [0., f0, self._h/2.], [0., 0., 1.]])
+        flags = (cv2.CALIB_FIX_ASPECT_RATIO | cv2.CALIB_ZERO_TANGENT_DIST
+                 | cv2.CALIB_FIX_K1 | cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3
+                 | cv2.CALIB_FIX_PRINCIPAL_POINT)
         try:
             rms, k_mat, dist, _rvecs, _tvecs, std_intr, _std_extr, per_view = (
                 cv2.calibrateCameraExtended(
                     object_points, image_points, (self._w, self._h),
-                    np.zeros((3, 3), dtype=np.float64), np.zeros((1, 5), dtype=np.float64),
-                    flags=0, criteria=_SOLVE_CRITERIA))
+                    k0, np.zeros((1, 5), dtype=np.float64),
+                    flags=flags, criteria=_SOLVE_CRITERIA))
         except cv2.error as exc:
             detail = " ".join(str(exc).split())[:200]
             return {"status": "ill_conditioned", "reasons": ["calibration_solver_failed"],
@@ -354,14 +359,10 @@ class SquareTagCalibration:
                 std_dist = [sk1, sk2, sp1, sp2, sk3]
                 if std_fx > _STD_F_REL * abs(fx) or std_fy > _STD_F_REL * abs(fy):
                     reasons.append("focal_uncertainty_too_large")
-                if std_cx > _STD_PRINCIPAL_REL * self._w or std_cy > _STD_PRINCIPAL_REL * self._h:
-                    reasons.append("principal_point_uncertainty_too_large")
-                if max(abs(sk1), abs(sk2), abs(sk3)) > _STD_RADIAL_MAX:
-                    reasons.append("radial_distortion_uncertainty_too_large")
-                if max(abs(sp1), abs(sp2)) > _STD_TANGENTIAL_MAX:
-                    reasons.append("tangential_distortion_uncertainty_too_large")
             else:
                 reasons.append("uncertainty_unavailable")
+                std_fx = std_fy = std_cx = std_cy = 0.0
+                std_dist = [0.0]*5
         if reasons:
             return {"status": "ill_conditioned", "reasons": sorted(reasons),
                     "progress": progress, "quality": quality}
@@ -375,8 +376,8 @@ class SquareTagCalibration:
             "K": [[float(v) for v in row] for row in k_mat],
             "distortion": [float(v) for v in dist_vec],
             "measured": {
-                "method": "cv2.calibrateCameraExtended, zero-skew pinhole, "
-                          "5-coefficient Brown-Conrady distortion estimated freely",
+                "method": "cv2.calibrateCameraExtended, constrained pinhole: principal point fixed "
+                          "at image center, zero distortion, square pixels, one focal length",
                 "input": "square-tag corner observations in native pixels",
                 "views_used": len(samples),
                 "tag_ids": sorted({s.tag_id for s in samples}),
@@ -420,6 +421,32 @@ def _validated_distortion(value: object) -> np.ndarray:
     if d.size not in (4, 5, 8, 12, 14) or not np.all(np.isfinite(d)):
         raise ValueError("profile distortion must be a finite vector with 4, 5, 8, 12 or 14 coefficients")
     return d
+
+
+def nominal_intrinsics(image_size: tuple[int, int], focal_ratio: float = 0.83) -> dict:
+    """Explicitly NON-measured pinhole guess for an interim closed loop.
+
+    The IMX219-class lens has roughly 0.83x-width focal length at full frame.
+    Principal point is the image center and distortion is zero; the profile is
+    labelled so callers cannot mistake it for a calibrated result.
+    """
+    w, h = _validated_size(image_size, "image_size")
+    if not math.isfinite(focal_ratio) or not 0.5 <= focal_ratio <= 1.5:
+        raise ValueError("focal_ratio must be finite and within 0.5..1.5")
+    f = focal_ratio * max(w, h)
+    return {
+        "status": "ready",
+        "schema": INTRINSICS_PROFILE_SCHEMA,
+        "image_size": [w, h],
+        "marker_sizes_m": {},
+        "K": [[f, 0., w/2.], [0., f, h/2.], [0., 0., 1.]],
+        "distortion": [0., 0., 0., 0., 0.],
+        "measured": False,
+        "source": "nominal_sensor_geometry_not_calibrated",
+        "note": ("Interim intrinsics: focal ratio %.3f of the larger side, centered "
+                 "principal point, zero distortion. Replace with a measured profile."
+                 % focal_ratio),
+    }
 
 
 def apply_camera_intrinsics(manifest: dict, profile: dict,

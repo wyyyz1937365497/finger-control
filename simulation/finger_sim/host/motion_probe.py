@@ -55,10 +55,14 @@ def main(argv=None):
     parser.add_argument("--settle-s", type=float, default=0.35)
     parser.add_argument("--target-deg", type=float, default=0.0,
                         help="stop once the dominant IMU channel integrates this much; 0 = fixed pulse count")
+    parser.add_argument("--unbalanced", action="store_true",
+                        help="jog in one direction only (no return half); stop externally")
     parser.add_argument("--output", type=Path, default=SIM_DIR / "results/physical-motion")
     args = parser.parse_args(argv)
-    if not (1 <= args.pulse_ms <= 120 and 1 <= args.pulses <= 6 and 0.2 <= args.settle_s <= 1.0):
-        parser.error("pulse-ms 1..120, pulses 1..6, settle-s 0.2..1.0")
+    max_pulses = 1000 if args.unbalanced else 6
+    if not (1 <= args.pulse_ms <= 120 and 1 <= args.pulses <= max_pulses
+            and 0.2 <= args.settle_s <= 1.0):
+        parser.error(f"pulse-ms 1..120, pulses 1..{max_pulses}, settle-s 0.2..1.0")
     if not np.isfinite(args.target_deg) or not 0 <= args.target_deg <= 8:
         parser.error("target-deg must be finite and within 0..8 degrees")
     args.output.mkdir(parents=True, exist_ok=True)
@@ -68,7 +72,7 @@ def main(argv=None):
               "pulses": args.pulses, "status": "running"}
     try:
         _reply(transport, "STOP", "OK STOPPED")
-        status = _reply(transport, "STATUS", "STATUS")
+        status = _reply(transport, "STATUS", "STATUS").split("IMUALL")[0]
         fields = dict(t.split("=", 1) for t in status.split()[1:] if "=" in t)
         duty = int(fields.get("duty", "999/255").split("/")[0])
         max_ms = int(fields.get("max_ms", "99999"))
@@ -89,22 +93,29 @@ def main(argv=None):
         _reply(transport, "ARM", "OK ARMED")
         trials = []
         cumulative = 0.0
+        opposite = "REV" if args.direction == "FWD" else "FWD"
+        halves_to_run = ((args.direction,) if args.unbalanced
+                         else (args.direction, opposite))
         for i in range(args.pulses):
-            _reply(transport, f"MOVE {args.motor} {args.direction} {args.pulse_ms}",
-                   f"OK MOVE {args.motor} {args.direction} {args.pulse_ms}")
-            during = _collect(transport, args.pulse_ms/1000 + args.settle_s)
-            after = _reply(transport, "STATUS", "STATUS")
-            if "active=0 " not in after:
-                raise RuntimeError("motor still active after bounded pulse")
-            peak, net = [], []
-            for c in range(4):
-                gyro = np.array([gs[c] for _, gs in during]) - bias[c]
-                t = np.array([s for s, _ in during])
-                speed = np.linalg.norm(gyro, axis=1)
-                peak.append(float(np.degrees(speed.max())))
-                net.append(float(np.degrees(np.linalg.norm(np.trapezoid(gyro, t, axis=0)))))
-            cumulative += max(net)
-            trials.append({"pulse": i+1, "peak_deg_s": peak, "net_rotation_deg": net,
+            halves = []
+            for direction in halves_to_run:
+                _reply(transport, f"MOVE {args.motor} {direction} {args.pulse_ms}",
+                       f"OK MOVE {args.motor} {direction} {args.pulse_ms}")
+                during = _collect(transport, args.pulse_ms/1000 + args.settle_s)
+                after = _reply(transport, "STATUS", "STATUS")
+                if "active=0 " not in after:
+                    raise RuntimeError("motor still active after bounded pulse")
+                peak, net = [], []
+                for c in range(4):
+                    gyro = np.array([gs[c] for _, gs in during]) - bias[c]
+                    t = np.array([s for s, _ in during])
+                    speed = np.linalg.norm(gyro, axis=1)
+                    peak.append(float(np.degrees(speed.max())))
+                    net.append(float(np.degrees(np.linalg.norm(np.trapezoid(gyro, t, axis=0)))))
+                halves.append({"direction": direction, "peak_deg_s": peak,
+                               "net_rotation_deg": net})
+            cumulative += max(halves[0]["net_rotation_deg"])
+            trials.append({"pulse": i+1, "halves": halves,
                            "cumulative_deg": cumulative, "status_after": after})
             print(json.dumps(trials[-1]), flush=True)
             if args.target_deg and cumulative >= args.target_deg:
