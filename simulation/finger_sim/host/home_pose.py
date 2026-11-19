@@ -22,8 +22,8 @@ from .protocol import SerialTransport
 from .vision import Camera
 
 SIM_DIR = Path(__file__).resolve().parents[2]
-# From single-pulse IMU support sets: M2->tip(J4), M1->J1, M3->J3, M4->J2.
-DEFAULT_MOTOR_JOINT = {1: 1, 4: 2, 3: 3, 2: 4}
+# Confirmed by the operator: M4=J1 base, M1=J2 abduction, M3=J3, M2=J4 tip.
+DEFAULT_MOTOR_JOINT = {4: 1, 1: 2, 3: 3, 2: 4}
 
 
 def _reply(transport, command, prefix, timeout=1.5):
@@ -46,6 +46,11 @@ def main(argv=None):
     parser.add_argument("--intrinsics", type=Path,
                         default=SIM_DIR / "results/jetson-camera-intrinsics-nominal.json")
     parser.add_argument("--manifest", type=Path, default=SIM_DIR / "models/manifest.json")
+    parser.add_argument("--marker-calibration", type=Path,
+                        help="fitted marker-mount profile; required for physical use")
+    parser.add_argument("--joints", type=int, nargs="+", default=[1, 2, 3, 4])
+    parser.add_argument("--unbalanced", action="store_true",
+                        help="correct in one direction only (no return half)")
     parser.add_argument("--tolerance-deg", type=float, default=4.0)
     parser.add_argument("--pulse-ms", type=int, default=20)
     parser.add_argument("--max-pulses", type=int, default=24)
@@ -62,20 +67,26 @@ def main(argv=None):
     for _ in range(3):
         frame = camera.read()
     measured = apply_camera_intrinsics(manifest, profile, (frame.shape[1], frame.shape[0]))
-    estimator = PoseEstimator(measured, use_imu=False, cache_extrinsics=False, pixel_sigma=2.)
+    estimator = PoseEstimator(measured, use_imu=False, cache_extrinsics=False, pixel_sigma=2.,
+                              calibration=(None if args.marker_calibration is None else
+                                           json.loads(args.marker_calibration.read_text())))
     detector = ArucoDetector(measured["marker_dictionary"], recall=True,
                              expected_ids=[m["id"] for m in measured["markers"]])
     transport = SerialTransport(args.port, stream_hz=0, auto_arm=False, threaded=False)
     report = {"status": "running", "mapping": DEFAULT_MOTOR_JOINT}
+    history = []
     try:
         _reply(transport, "STOP", "OK STOPPED")
-        status = _reply(transport, "STATUS", "STATUS")
-        if "duty=90/255" not in status or "max_ms=120" not in status:
-            raise RuntimeError(f"refusing unbounded firmware: {status}")
+        status = _reply(transport, "STATUS", "STATUS").split("IMUALL")[0]
+        fields = dict(t.split("=", 1) for t in status.split()[1:] if "=" in t)
+        max_ms = int(fields.get("max_ms", "0"))
+        if max_ms < args.pulse_ms:
+            raise RuntimeError(f"firmware max_ms={max_ms} < requested pulse {args.pulse_ms}: {status}")
+        if fields.get("armed") != "0" or fields.get("active") != "0":
+            raise RuntimeError(f"not idle at start: {status}")
         _reply(transport, "ARM", "OK ARMED")
         sign = {j: 1 for j in range(1, 5)}
         pulses = 0
-        history = []
         for iteration in range(12):
             detections = detector.detect(frame)
             result = estimator.update(None, timestamp_s=time.monotonic(),
@@ -99,16 +110,21 @@ def main(argv=None):
             history.append({"q_deg": q.tolist(), "status": result["status"]})
             print(json.dumps({"q_deg": np.round(q, 2).tolist(), "status": result["status"]}), flush=True)
             if not result["camera_calibrated"] or result["status"] != "tracked":
-                raise RuntimeError("visual pose unavailable; keep base tag 0 and links visible")
-            worst = int(np.argmax(np.abs(q)))
-            if abs(q[worst]) <= args.tolerance_deg:
+                print(json.dumps({"visual_solve": "unavailable", "notes": result.get("notes")}), flush=True)
+                time.sleep(0.3)
+                frame = camera.read()
+                continue
+            worst = max((j for j in args.joints if j - 1 < len(q)),
+                        key=lambda j: abs(q[j - 1]), default=0)
+            if worst == 0 or abs(q[worst - 1]) <= args.tolerance_deg:
                 report.update(status="homed", q_deg=q.tolist(), pulses=pulses)
                 break
-            joint = worst + 1
+            joint = worst
+            before = abs(q[worst - 1])
             motor = next(m for m, j in DEFAULT_MOTOR_JOINT.items() if j == joint)
-            before = abs(q[worst])
             direction = "FWD" if sign[joint] > 0 else "REV"
-            for d in (direction, "REV" if direction == "FWD" else "FWD"):
+            halves = (direction,) if args.unbalanced else (direction, "REV" if direction == "FWD" else "FWD")
+            for d in halves:
                 _reply(transport, f"MOVE {motor} {d} {args.pulse_ms}",
                        f"OK MOVE {motor} {d} {args.pulse_ms}")
                 time.sleep(args.pulse_ms/1000 + 0.25)
@@ -118,7 +134,7 @@ def main(argv=None):
             frame = camera.read()
             result = estimator.update(None, timestamp_s=time.monotonic(),
                                       detections=detector.detect(frame))
-            after = abs(np.degrees(result["q_rad"][worst]))
+            after = abs(np.degrees(result["q_rad"][worst - 1]))
             if after > before:
                 sign[joint] = -sign[joint]
             print(json.dumps({"joint": joint, "motor": motor, "before_deg": round(before, 2),

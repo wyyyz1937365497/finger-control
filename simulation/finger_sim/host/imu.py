@@ -100,7 +100,9 @@ class LiveImuEstimator:
                              "gyro_bias_rad_s": bias.tolist(),
                              "mean_accel_m_s2": accel.tolist()})
         self.ekf = JointEkf(self.manifest, assignments, estimate_bias=False,
-                           vision_reset_chi2=float("inf"))
+                           vision_reset_chi2=float("inf"),
+                           q_noise_rad_per_sqrt_s=2e-2,
+                           qdot_noise_rad_s_per_sqrt_s=2.0)
         # User-declared startup reference, never a fake vision measurement.
         self.ekf.x[:4] = self.reference_q
         self.reference = {
@@ -199,6 +201,9 @@ class LiveImuEstimator:
             self.filter_host_s = device_s + self.host_device_offset_s
             if self.history is None:
                 self.ekf.update_imu(measurements)
+            elif self.history.now_s is not None and self.filter_host_s - self.history.now_s > MAX_AGE_S:
+                self._restart_history(self.filter_host_s)
+                self.history.push_imu(self.filter_host_s, measurements)
             else:
                 self.history.push_imu(self.filter_host_s, measurements)
             self._stale_frozen = False
@@ -206,10 +211,7 @@ class LiveImuEstimator:
         if not admitted:
             # A display must not animate from a remembered gyro after cable loss.
             self.ekf.x[4:8] = 0
-            if not self._stale_frozen:
-                self._restart_history(now_s)
-                self.filter_host_s = now_s
-                self._stale_frozen = True
+            self._stale_frozen = True
         status = "imu_relative" if len(admitted) == 4 else "degraded" if admitted else "stale"
         return self._result(status, admitted, bool(new))
 
@@ -241,10 +243,6 @@ class LiveImuEstimator:
             covariance = covariance + np.outer(self.ekf.qdot, self.ekf.qdot)*time_uncertainty_s**2
             if covariance.shape != (self.ekf.n, self.ekf.n) or not np.isfinite(covariance).all():
                 reason = "invalid_visual_covariance"
-                accepted = False
-            elif (not self.ekf._initialized and np.linalg.eigvalsh(covariance).max() *
-                  self.ekf.vision_scale**2 >= self.ekf.vision_observable_var):
-                reason = "awaiting_well_conditioned_visual_lock"
                 accepted = False
             else:
                 accepted = self.history.push_vision(
@@ -328,6 +326,9 @@ def main(argv=None):
                         help="interim fusion with nominal manifest mounts; reported unverified")
     parser.add_argument("--camera-time-uncertainty-s", type=float, default=.1,
                         help="assumed receive-to-exposure timing uncertainty, not measured latency")
+    parser.add_argument("--demo-motor", type=int, choices=(0, 1, 2, 3, 4), default=0,
+                        help="after reference, pulse this motor forward then reverse once; 0 disables")
+    parser.add_argument("--demo-ms", type=int, default=40)
     parser.add_argument("--manifest", type=Path, default=SIM_DIR / "models/manifest.json")
     parser.add_argument("--output", type=Path, default=SIM_DIR / "results/live-imu")
     args = parser.parse_args(argv)
@@ -342,6 +343,8 @@ def main(argv=None):
     if (not np.isfinite(args.vision_history_s) or args.vision_history_s <= 0
             or not np.isfinite(args.camera_time_uncertainty_s) or args.camera_time_uncertainty_s < 0):
         parser.error("vision history must be positive; camera timing uncertainty must be non-negative")
+    if not 1 <= args.demo_ms <= 120:
+        parser.error("demo-ms must be within 1..120")
     if calibration is not None and args.channel_joints is not None:
         parser.error("--channel-joints cannot override a measured calibration")
     args.channel_joints = (calibration["channel_to_joint"] if calibration is not None
@@ -368,6 +371,7 @@ def main(argv=None):
     model = data = viewer = None
     vision = None
     pending_visual = latest_visual = None
+    demo = {"stage": 0, "t": 0.0}
     if args.viewer:
         os.environ.setdefault("PYGLFW_LIBRARY_VARIANT", "x11")
         import mujoco
@@ -427,7 +431,6 @@ def main(argv=None):
                 packets = transport.imu_packets(MAX_AGE_S)
                 result = session.update(packets, now)
                 if vision is not None:
-                    vision.set_prior(session.reference_q if session.ekf is None else session.ekf.q)
                     observed = vision.take_latest()  # Propagates worker/decode errors to this foreground loop.
                     if observed is not None:
                         pending_visual = latest_visual = observed
@@ -458,6 +461,21 @@ def main(argv=None):
                     _save(args.output / "reference.json", session.reference)
                     reference_saved = True
                     print("IMU_REFERENCE_READY", flush=True)
+                if args.demo_motor and session.ekf is not None:
+                    stage = demo["stage"]
+                    if stage == 0:
+                        transport.send("ARM")
+                        demo.update(stage=1, t=now)
+                    elif stage == 1 and now - demo["t"] >= 0.5:
+                        transport.send(f"MOVE {args.demo_motor} FWD {args.demo_ms}")
+                        demo.update(stage=2, t=now)
+                    elif stage == 2 and now - demo["t"] >= args.demo_ms/1000 + 1.0:
+                        transport.send(f"MOVE {args.demo_motor} REV {args.demo_ms}")
+                        demo.update(stage=3, t=now)
+                    elif stage == 3 and now - demo["t"] >= args.demo_ms/1000 + 1.0:
+                        transport.send("STOP")
+                        demo.update(stage=4, t=now)
+                        print("DEMO_PULSES_DONE", flush=True)
                 angles = None if result["q_rad"] is None else np.degrees(result["q_rad"]).tolist()
                 status_changed = result["status"] != last_status
                 if result["updated"] or status_changed:
