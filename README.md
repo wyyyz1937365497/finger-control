@@ -720,3 +720,24 @@ QT_QPA_PLATFORM=xcb simulation/vision/.venv/bin/python -u \
 ```
 
 当前输出是标签 ID 和二维角点，不是已标定的毫米级姿态。相机内参/畸变持久化；**相机相对机械臂的外参不写死，按底座标签在线重定位**，相机移动后必须重新从当前像素求解。前提是底座标签与底座关系固定；IMU 通道和安装旋转属于一次性安装标定，零偏启动时静置测量。SSH 接收/解码时间不是曝光时间，不能拿仿真真值补齐实物标定或时间信息。检测器方法依据：[OpenCV DetectorParameters](https://docs.opencv.org/4.6.0/javadoc/org/opencv/aruco/DetectorParameters.html)。
+
+## 实物视觉＋IMU EKF 闭环现状
+
+融合入口仍为 `simulation/finger_sim/host/imu.py`，新增视觉工作线程与固定延迟重放。串口在前台读取；视觉在独立线程解算，慢帧通过 `FixedLagFusion` 回放到同一 `JointEkf`。不发送 ARM/MOVE，除显式 `--demo-motor` 外不驱动电机。
+
+实测（Jetson 3264×2464 → 816×616 处理，视觉约 1–2Hz）：
+
+```text
+status fused
+vision accepted=True pixel_rmse=3.48px obs_rank=4
+EKF counts: vision_ok=210 vision_rejected=0 gyro_ok=6365
+```
+
+- 相机内参：目前是**名义值**（fx=fy=0.83×宽、主点居中、零畸变），不是实测标定；标签多视角标定因焦距不确定度未通过，档案在 `simulation/results/jetson-camera-intrinsics-nominal.json`。
+- 相机外参：每帧用 ID0 像素 PnP 重新求解，不持久化；相机移动无需重标。
+- 标签安装：CAD 里的 `T_body_marker` 与实物不符（静止位残差 249px）。视觉线程启动时用当前帧自动重拟合安装变换，连续解算失败时自动重拟合；实测残差降到 0.15–3.6px。这是**按位姿重拟合**，不是一次性的全局安装标定，也说明连杆几何/回差与 CAD 并非完全一致。
+- IMU 安装方向：尚未标定成功。`finger_sim.host.imu_mount_calib` 用逐关节正反脉冲差分＋重力约束解 `R_body_sensor`，当前 MPU0/1/2 轴误差约 60°，MPU3 为 1.3°；因此融合仍以 `--allow-declared-mounts` 使用名义安装并标注未验证。
+- 电机映射（操作者确认）：M4=J1 底座，M1=J2 横扫，M3=J3，M2=J4 指尖；IMU 通道按支持集推断为 CH0→J4、CH1→J3、CH2→J2、CH3→J1。
+- 可复用测试固件：`motor_pulse_test`，命令 `M <1-4> <FWD|REV> <ms>`，只按通电时长控制，最大 5000ms，单电机、到时自动停。
+
+边界：视觉解算在运动/回差下会短暂掉锁，IMU 单独积分会漂移；当前融合结果可用于观测与调试，不能宣称已完成毫米级实物标定，也不应直接作为视觉伺服闭环的精度依据。
