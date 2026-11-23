@@ -792,14 +792,14 @@ OPENBLAS_NUM_THREADS=1 PYTHONPATH=simulation simulation/.pixi/envs/default/bin/p
 
 电机停机后，等窗口显示 `TRACKED` 再手拨实物。直接用 ID0、ID1、ID4 的 PnP，
 在底座坐标系测 ID1→ID4 连线相对零位的倾角；已知前屈样本定义正方向，后伸为负。
-不打开串口、不做 IMU 融合、不发电机命令，也不使用 CAD 反求关节角。
+默认不打开串口、不做 IMU 融合、不发电机命令，也不使用 CAD 反求关节角。
 MuJoCo 用单一联动弯曲姿态演示测得的倾角，J1/J3/J4 的示意角不是各关节的测量结果。
 纯视觉窗口用零位样本的 ID0（桌面）和 ID1（首节）还原基节的中立倾角，并让顶节与上一节对齐。
 两项都只改显示零位，不改 CAD 模型文件、实物零位或控制限位。
 MuJoCo 默认使用自由视角：左键拖动旋转，右键拖动平移，滚轮缩放；视觉更新不改变观察视角。
 缺少必要标签、PnP 候选歧义过大或画面过期时保留最后有效姿态。只有实物零位静止时才在窗口按 **R**；
 它只修正本次运行的零点，不改变前屈方向。`reference.json` 记录两份标定采样，
-`observations.jsonl` 中 `applied` 表示该帧确实更新了 MuJoCo。
+`observations.jsonl` 中 `applied` 表示该帧光学解算有效。
 
 本机 Jetson Nano 输出倒置时，给 `vision_live` 加 `--rotate-preview-180`。
 该参数仅转正 `preview.jpg` 和标签叠层，ArUco 位姿解算仍使用原始像素和相机内参。
@@ -809,3 +809,16 @@ MuJoCo 默认使用自由视角：左键拖动旋转，右键拖动平移，滚�
 QT_QPA_PLATFORM=xcb simulation/vision/.venv/bin/python \
   simulation/vision/preview_window.py simulation/results/live-vision-only/preview.jpg
 ```
+
+#### 接入四路 IMU（只读）
+
+在相同命令后加 `--imu-mount simulation/imu_mount_cad_20261123.json`；
+默认读取 `/dev/ttyACM0`，启动后静置约两秒测陀螺零偏。首次可信光学读数用于锚定角度。
+相机跟踪时为 `FUSED`，短时遮挡且四路 IMU 仍新鲜时为 `IMU PREDICTED`，只有相机可用时为
+`OPTICAL ONLY`，两者均不可用时保留最后的显示。没有 Arduino/ESP32 电机动作命令。
+
+滤波状态为整指弦线角和剩余陀螺零偏，不估计四个独立关节角。
+安装旋转取自 `机器手2（标定）.IGS` 的彩色坐标面，平移沿用相对各自关节轴的手量偏置；
+偏置保存在安装配置里，不影响刚体角速度，不用动态加速度反推角度。
+四路陀螺用 CAD 零位附近的几何投影预测，重新见到标签后按帧时间校正。遮挡期间不能消除长期漂移；
+CAD 安装轴不代表实测传感器轴已验证。`fusion.jsonl` 记录传感器输入和显示模式。
