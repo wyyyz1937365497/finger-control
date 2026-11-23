@@ -151,10 +151,24 @@ def _write_stl(path: Path, verts_m: np.ndarray, faces) -> None:
     mesh.export(str(path), file_type="stl")
 
 
+def load_mujoco_model(path):
+    """Load a generated MJCF/URDF and its relative assets via Unicode-safe I/O."""
+    import mujoco
+
+    path = Path(path)
+    xml = path.read_text(encoding="utf-8")
+    assets = {}
+    for element in ET.fromstring(xml).iter():
+        filename = element.get("file") or element.get("filename")
+        if filename and filename not in assets:
+            assets[filename] = (path.parent / filename).read_bytes()
+    return mujoco.MjModel.from_xml_string(xml, assets=assets)
+
+
 def _load_inputs():
-    cfg = json.loads((_SIM_DIR / "scene_config.json").read_text())
-    geom = json.loads((_SIM_DIR / cfg["geometry"]).read_text())
-    dh = json.loads((_SIM_DIR / cfg["kinematics"]).read_text())
+    cfg = json.loads((_SIM_DIR / "scene_config.json").read_text(encoding="utf-8"))
+    geom = json.loads((_SIM_DIR / cfg["geometry"]).read_text(encoding="utf-8"))
+    dh = json.loads((_SIM_DIR / cfg["kinematics"]).read_text(encoding="utf-8"))
     return cfg, geom, dh
 
 
@@ -178,8 +192,11 @@ def _make_marker_png(cv2, path: Path, dict_name: str, marker_id: int,
     canvas = np.full((total_px, total_px, 3), 255, dtype=np.uint8)
     o = (total_px - pattern_px) // 2
     canvas[o:o + pattern_px, o:o + pattern_px] = cv2.cvtColor(m, cv2.COLOR_GRAY2BGR)
-    if not cv2.imwrite(str(path), canvas):
-        raise RuntimeError(f"failed to write {path}")
+    ok, encoded = cv2.imencode(".png", canvas)
+    if not ok:
+        raise RuntimeError(f"failed to encode {path}")
+    with path.open("wb") as output:
+        output.write(encoded)
     return {
         "png": f"markers/{path.name}",
         "pattern_px": pattern_px,

@@ -77,7 +77,7 @@ from . import estimation as est
 from .calibration import (CalibrationSession, apply_simulated_mount_errors)
 from .control import Observation, PositionIK, PulseController
 from .kinematics import Kinematics
-from .model import build_model
+from .model import build_model, load_mujoco_model
 from .motor_mapping import MotorIdentificationSession, MotorMapping
 
 DEFAULT_SECONDS = 20.0
@@ -336,7 +336,7 @@ def setup_gl(viewer_mode):
     """Headless rendering needs an offscreen GL backend; viewer uses the desktop."""
     if viewer_mode or os.environ.get("MUJOCO_GL"):
         return
-    os.environ.setdefault("MUJOCO_GL", "egl")
+    os.environ.setdefault("MUJOCO_GL", "wgl" if sys.platform == "win32" else "egl")
 
 
 # --------------------------------------------------------------------------
@@ -594,8 +594,7 @@ def urdf_check(urdf_path):
         result["error"] = f"XML parse failed: {exc}"
         return result
     try:
-        import mujoco
-        mujoco.MjModel.from_xml_path(str(urdf_path))
+        load_mujoco_model(urdf_path)
         result["mujoco_loadable"] = True
     except Exception as exc:
         result["error"] = f"MuJoCo URDF import failed: {exc}"
@@ -697,7 +696,11 @@ class FrameKeeper:
                 continue
             t_s, img, det = frame
             path = out_dir / f"frame_{tag}.png"
-            cv2.imwrite(str(path), annotate(img, det))
+            ok, encoded = cv2.imencode(".png", annotate(img, det))
+            if not ok:
+                raise RuntimeError(f"failed to encode {path}")
+            with path.open("wb") as output:
+                output.write(encoded)
             paths[tag] = {"path": str(path), "t_s": t_s, "n_detected": len(det or {})}
         return paths
 
@@ -2518,14 +2521,14 @@ def main(argv=None):
     manifest = build_model()
     mjcf_path, urdf_path = manifest_paths(manifest)
 
-    with open(SIM_DIR / "scene_config.json") as fh:
+    with open(SIM_DIR / "scene_config.json", encoding="utf-8") as fh:
         scene = json.load(fh)
     pulse_config(scene)
     drive_torque_of(scene)
 
     kin = Kinematics(manifest)
 
-    model = mujoco.MjModel.from_xml_path(str(mjcf_path))
+    model = load_mujoco_model(mjcf_path)
     mount_truth = None
     if args.perturb_mounts:
         mount_kwargs = {}

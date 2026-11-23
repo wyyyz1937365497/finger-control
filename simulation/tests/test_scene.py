@@ -8,7 +8,7 @@ import cv2
 import mujoco
 import numpy as np
 
-from finger_sim.model import build_model
+from finger_sim.model import build_model, load_mujoco_model
 from finger_sim.kinematics import Kinematics
 from finger_sim.estimation import PoseEstimator
 
@@ -21,8 +21,8 @@ class SceneContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix="finger-model-test-")
-        cls.manifest = build_model(Path(cls.temp.name))
-        cls.model = mujoco.MjModel.from_xml_path(str(cls.manifest["mjcf_path"]))
+        cls.manifest = build_model(Path(cls.temp.name) / "机械手模型")
+        cls.model = load_mujoco_model(cls.manifest["mjcf_path"])
         cls.kinematics = Kinematics(cls.manifest)
         cls.cad_reference = json.loads((ROOT / "analysis/hand_dh.json").read_text())
 

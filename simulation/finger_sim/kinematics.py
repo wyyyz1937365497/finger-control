@@ -55,7 +55,7 @@ class Kinematics:
         urdf_path = Path(str(_require(manifest, "urdf_path", "kinematics")))
         if not urdf_path.is_file():
             raise FileNotFoundError(f"URDF not found: {urdf_path}")
-        self._model = pin.buildModelFromUrdf(str(urdf_path))
+        self._model = pin.buildModelFromXML(urdf_path.read_text(encoding="utf-8"))
         self._data = self._model.createData()
 
         joints = _require(manifest, "joints", "kinematics")
