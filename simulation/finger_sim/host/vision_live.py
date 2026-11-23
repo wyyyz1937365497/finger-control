@@ -55,6 +55,13 @@ def main(argv=None):
 
     with contextlib.ExitStack() as cleanup, (args.output / "observations.jsonl").open("w") as log:
         viewer = _open_viewer(cleanup, model, data, reset)
+        with viewer.lock():
+            mujoco.mjv_defaultFreeCamera(model, viewer.cam)
+            mujoco.mj_forward(model, data)
+            base = data.body("base").xpos
+            tip = data.site(manifest["tcp"]["site_name"]).xpos
+            viewer.cam.lookat[:] = (base + tip) / 2.
+            viewer.cam.distance = max(.28, 2.1 * np.linalg.norm(tip - base))
         camera_cleanup = cleanup.enter_context(contextlib.ExitStack())
         vision = start_camera(camera_cleanup)
         state = "WAITING FOR REFERENCE"
@@ -96,7 +103,7 @@ def main(argv=None):
             if observation is not None or state != last_state:
                 viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100,
                                   mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                                  "LIVE ARUCO / VISION ONLY (NO IMU)\nStatus\nTags\nJ1 J2 J3 J4 (deg)",
+                                  "LIVE ARUCO / VISION ONLY / FREE CAMERA\nStatus\nTags\nJ1 J2 J3 J4 (deg)",
                                   f"\n{state}\n{[] if last is None else last['observed_ids']}\n"
                                   f"{np.degrees(data.qpos[qadr]).round(2).tolist()}"))
                 viewer.sync()
