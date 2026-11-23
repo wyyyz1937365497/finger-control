@@ -790,3 +790,12 @@ OPENBLAS_NUM_THREADS=1 PYTHONPATH=simulation simulation/.pixi/envs/default/bin/p
 此入口不打开串口、不做 IMU 融合、不写执行器，只把当前相机解算写入 MuJoCo 的关节姿态。
 标签缺失或画面过期时保留上次有效姿态并标记失锁；在窗口按 **R** 可显式重设视觉零点。
 输出 `observations.jsonl`，其中 `applied` 表示该帧确实用于更新 MuJoCo。
+
+本机 Jetson Nano 输出倒置时，给 `vision_live` 加 `--rotate-preview-180`。
+该参数仅将 `preview.jpg` 和标签叠层转正，ArUco 位姿解算仍使用原始像素和相机内参。
+可用带 GUI 的视觉环境打开实时预览：
+
+```bash
+QT_QPA_PLATFORM=xcb simulation/vision/.venv/bin/python \
+  simulation/vision/preview_window.py simulation/results/live-vision-only/preview.jpg
+```

@@ -102,7 +102,8 @@ class _Hub:
 
 class VisualObservations:
     def __init__(self, manifest, camera_url, intrinsic_profile, output,
-                 reference_q, marker_calibration=None, *, relative_zero=False):
+                 reference_q, marker_calibration=None, *, relative_zero=False,
+                 rotate_preview_180=False):
         self.output = Path(output)
         self.output.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -111,6 +112,7 @@ class VisualObservations:
         self._error = None
         self._detections = {}
         self.relative_zero = relative_zero
+        self.rotate_preview_180 = rotate_preview_180
         self.camera = Camera(camera_url, intrinsic_profile["image_size"][0]//2,
                              intrinsic_profile["image_size"][1]//2)
         try:
@@ -222,9 +224,12 @@ class VisualObservations:
                 frame, _stamp, seq = self.hub.latest(seq, timeout=1.0)
                 if frame is None:
                     continue
-                annotated = frame.copy()
+                annotated = cv2.rotate(frame, cv2.ROTATE_180) if self.rotate_preview_180 else frame.copy()
                 with self._lock:
                     detections = dict(self._detections)
+                if self.rotate_preview_180:
+                    h, w = frame.shape[:2]
+                    detections = {i: np.array([w - 1, h - 1]) - c for i, c in detections.items()}
                 if detections:
                     cv2.aruco.drawDetectedMarkers(
                         annotated, [c.astype(np.float32).reshape(1, 4, 2)

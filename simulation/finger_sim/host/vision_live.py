@@ -23,6 +23,8 @@ def main(argv=None):
     parser.add_argument("--camera-url", default="tcp://127.0.0.1:8081")
     parser.add_argument("--intrinsics", type=Path, default=_SIM / "results/jetson-camera-intrinsics-nominal.json")
     parser.add_argument("--manifest", type=Path, default=_SIM / "models/manifest.json")
+    parser.add_argument("--rotate-preview-180", action="store_true",
+                        help="rotate preview.jpg (not the pose-estimator input)")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
 
@@ -46,7 +48,8 @@ def main(argv=None):
     def start_camera(stack):
         print("[vision] Hold the hand still until TRACKED. R captures a new relative zero.", flush=True)
         vision = VisualObservations(manifest, args.camera_url, intrinsics, args.output,
-                                    zero, relative_zero=True)
+                                    zero, relative_zero=True,
+                                    rotate_preview_180=args.rotate_preview_180)
         stack.callback(vision.close)
         return vision
 
