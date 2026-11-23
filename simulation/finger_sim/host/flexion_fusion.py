@@ -21,8 +21,10 @@ def _wrapped(angle):
 
 
 class FlexionFusion:
-    def __init__(self, rate_projection):
+    def __init__(self, rate_projection, magnitude_only=False, vision_r_scale=3.):
         self.projection = np.asarray(rate_projection, dtype=float)
+        self.magnitude_only = bool(magnitude_only)
+        self.vision_r_scale = float(vision_r_scale)
         self.stationary = deque()
         self.gyro_bias = None
         self.last_device = None
@@ -37,7 +39,10 @@ class FlexionFusion:
 
     def _clear_timing(self):
         self.history.clear()
-        self.anchored = False
+        # The flexion channel re-anchors from the next optical frame; the
+        # sideways channel has no signed optical reference, so keep its value.
+        if not self.magnitude_only:
+            self.anchored = False
         self.integral = 0.
 
     def update_imu(self, packets):
@@ -83,6 +88,12 @@ class FlexionFusion:
             self.gyro_bias = mean
             self.stationary.clear()
             dt = 0.
+            if self.magnitude_only:
+                # The rig is at rest when the bias is measured, so the
+                # sideways lean starts at zero; only its magnitude is
+                # corrected from vision afterwards.
+                self.x[:] = 0.
+                self.anchored = True
         rate = float(np.sum(self.projection * (gyro - self.gyro_bias)))
         delta = (rate + self.previous_rate) * .5 * dt
         self.integral += delta
@@ -112,6 +123,13 @@ class FlexionFusion:
         at_frame = np.interp(device, *zip(*self.history))
         delta = self.integral - at_frame
         z = angle_deg * _RAD
+        if self.magnitude_only:
+            # The optical sideways lean fixes the amount but not which
+            # physical direction the CAD axis calls positive; the integrated
+            # cad-axis rate already carries that sign.
+            if abs(self.x[0]) < np.radians(.5):
+                return False
+            z = np.copysign(abs(z), self.x[0])
         if not self.anchored:
             self.x[:] = _wrapped(z + delta), 0.
             self.P[:] = np.diag(np.square([2. * _RAD, 2. * _RAD]))
@@ -120,7 +138,8 @@ class FlexionFusion:
         # Angle at the optical frame = current angle − integrated rate + bias×lag.
         H = np.array([1., lag])
         error = _wrapped(z - (H @ self.x - delta))
-        r = (1.5 * _RAD)**2 + (self.previous_rate * .12)**2 + lag * (3. * _RAD)**2
+        r = ((1.5 * _RAD)**2 + (self.previous_rate * .12)**2
+             + lag * (3. * _RAD)**2) * self.vision_r_scale
         K = self.P @ H / (H @ self.P @ H + r)
         self.x += K * error
         self.x[0] = _wrapped(self.x[0])

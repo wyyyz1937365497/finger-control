@@ -199,17 +199,19 @@ def main(argv=None):
     intrinsics = json.loads(args.intrinsics.read_text())
     optical = OpticalFlexion(manifest, intrinsics, args.neutral_capture, args.forward_capture)
     model = mujoco.MjModel.from_xml_path(manifest["mjcf_path"])
-    fusion = None
+    fusion = lean = None
     if args.imu_mount is not None:
         # Calculate in the original CAD model. Visual neutral offsets below
         # change the illustration, never the sensor mounting or projection.
-        projection, imu_reference = flexion_projection(mujoco, model, manifest, args.imu_mount)
-        fusion = FlexionFusion(projection)
+        projections, imu_reference = flexion_projection(mujoco, model, manifest, args.imu_mount)
+        fusion = FlexionFusion(projections["flexion"])
+        lean = FlexionFusion(projections["abduction"], magnitude_only=True)
     base_correction_deg = _align_display_base(mujoco, model, optical.base_neutral_lean_deg)
     tip_correction_deg = _straighten_display_tip(mujoco, model, manifest["tcp"]["site_name"])
     data = mujoco.MjData(model)
     mujoco.mj_setConst(model, data)
     qadr, model_angles, model_curl = _display_motion(mujoco, model, manifest)
+    abduction_addr = int(model.jnt_qposadr[model.joint("J2").id])
     reset = threading.Event()
     args.output.mkdir(parents=True, exist_ok=True)
 
@@ -245,10 +247,17 @@ def main(argv=None):
         tags = []
         received = optical_angle = last_correction = shown = angle = None
         offset = 0.
+        lean_offset = 0.
+        lean_shown = 0.
+        smooth_flex = smooth_lean = None
+        result = {}
+        previous_s = time.monotonic()
         recent = deque()
         while viewer.is_running():
             packets = transport.imu_packets(IMU_MAX_AGE_S) if fusion is not None else {}
             gyro_update = fusion.update_imu(packets) if fusion is not None else False
+            if lean is not None:
+                lean.update_imu(packets)
             now = time.monotonic()
             event = worker.take()
             optical_row = None
@@ -270,6 +279,8 @@ def main(argv=None):
                     optical_angle = result["flexion_deg"]
                     if fusion is not None and fusion.update_vision(optical_angle, stamp, now):
                         last_correction = stamp
+                    if lean is not None:
+                        lean.update_vision(result["out_of_plane_deg"], stamp, now)
                     recent.append((stamp, optical_angle))
                     while recent and stamp - recent[0][0] > .6:
                         recent.popleft()
@@ -277,6 +288,8 @@ def main(argv=None):
                         samples = np.asarray([v for _, v in recent])
                         if len(samples) >= 4 and recent[-1][0] - recent[0][0] >= .2 and np.ptp(samples) <= 2.:
                             offset = float(np.median(samples))
+                            if lean is not None and lean.angle(now) is not None:
+                                lean_offset = float(lean.angle(now))
                         else:
                             reason = "R ignored: hold the finger still and try again"
                 reset.clear()
@@ -302,13 +315,44 @@ def main(argv=None):
                 raw = optical_angle
             else:
                 mode, raw = "HOLDING", None
+            lean_angle = lean.angle(now) if lean is not None else None
+            if lean_angle is not None:
+                lean_angle = (lean_angle - lean_offset + 180.) % 360. - 180.
+            elif optical_ok:
+                lean_angle = float(result.get("out_of_plane_deg", 0.)) if result else 0.
+            # A short exponential fade removes optical and gyro jitter without
+            # hiding real motion; only visible changes touch the model.
+            dt = max(0., min(now - previous_s, .2))
+            previous_s = now
+            alpha = 1. - np.exp(-dt / .06)
+            targets = []
             if raw is not None:
                 angle = (raw - offset + 180.) % 360. - 180.
-                new_shown = float(np.clip(angle, model_angles[0], model_angles[-1]))
-                if shown != new_shown:
-                    shown = new_shown
+                targets.append(float(np.clip(angle, model_angles[0], model_angles[-1])))
+            elif shown is not None:
+                targets.append(shown)
+            if lean_angle is not None:
+                targets.append(float(np.clip(lean_angle, -20., 20.)))
+            elif lean_shown is not None:
+                targets.append(lean_shown)
+            if smooth_flex is None and targets:
+                smooth_flex = targets[0]
+                smooth_lean = targets[1] if len(targets) > 1 else 0.
+            elif targets:
+                smooth_flex += (targets[0] - smooth_flex) * alpha
+                if len(targets) > 1:
+                    smooth_lean += (targets[1] - smooth_lean) * alpha
+            if targets:
+                limit = 150. * dt
+                if shown is not None:
+                    smooth_flex = shown + float(np.clip(smooth_flex - shown, -limit, limit))
+                    smooth_lean = lean_shown + float(np.clip(smooth_lean - lean_shown, -limit, limit))
+                if (shown is None or abs(smooth_flex - shown) > .05
+                        or abs(smooth_lean - lean_shown) > .05):
+                    shown, lean_shown = float(smooth_flex), float(smooth_lean)
                     with viewer.lock():
                         data.qpos[qadr] = np.interp(shown, model_angles, model_curl)
+                        data.qpos[abduction_addr] = np.radians(lean_shown)
                         mujoco.mj_forward(model, data)
             if optical_row is not None:
                 optical_row.update(display_mode=mode, displayed_deg=shown, zero_offset_deg=offset)
@@ -334,10 +378,12 @@ def main(argv=None):
                          else "FRESH" if fusion.imu_fresh(now) else "STALE")
             viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100,
                               mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                              "WHOLE-FINGER FLEXION\nMode\nCamera\nIMU\nTags\n"
-                              "Angle (+ forward)\nIllustration\nZero",
+                              "WHOLE-FINGER\nMode\nCamera\nIMU\nTags\n"
+                              "Flexion (+ forward)\nLateral (sideways)\n"
+                              "Illustration\nZero",
                               f"\n{mode}\n{reason or state}\n{imu_state}\n{tags}\n"
-                              f"{measurement}\n{illustration}\nR at a steady neutral pose"))
+                              f"{measurement}\n{lean_shown:+.1f} deg\n"
+                              f"{illustration}\nR at a steady neutral pose"))
             viewer.sync()
             time.sleep(.015)
     return 0

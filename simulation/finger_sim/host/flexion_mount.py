@@ -36,10 +36,13 @@ def flexion_projection(mujoco, model, manifest, path):
                       data.site("marker_4").xpos])
     normal = -data.xaxis[model.joint("J1").id]
     chord = nodes[-1] - nodes[0]
-    chord -= (chord @ normal) * normal
-    tangent = np.cross(normal, chord) / (chord @ chord)
-    differentials = np.cross(np.diff(nodes, axis=0), tangent)
-    projection = []
+    in_plane = chord - (chord @ normal) * normal
+    length = float(np.linalg.norm(in_plane))
+    # Fore/aft tilt inside the flexion plane, and the sideways lean normal to
+    # it. Both are first-order chord rates, not joint angles.
+    tangents = (np.cross(normal, in_plane) / length ** 2, normal / length)
+    differentials = [np.cross(np.diff(nodes, axis=0), tangent) for tangent in tangents]
+    flexion, abduction = [], []
     up = -np.asarray(manifest["reference_dynamics"]["gravity_m_s2"], dtype=float)
     up /= np.linalg.norm(up)
     raw_up = []
@@ -50,13 +53,16 @@ def flexion_projection(mujoco, model, manifest, path):
                 or not np.isclose(np.linalg.det(R_bs), 1.)):
             raise ValueError(f"{path}: CH{ch['channel']} is not a right-handed rotation")
         rotation = data.body(joints_by_name[joint]).xmat.reshape(3, 3) @ R_bs
-        projection.append(differentials[int(joint[1:]) - 1] @ rotation)
+        flexion.append(differentials[0][int(joint[1:]) - 1] @ rotation)
+        abduction.append(differentials[1][int(joint[1:]) - 1] @ rotation)
         offset = np.asarray(ch["offset_body_m"], dtype=float)
         if offset.shape != (3,) or not np.isfinite(offset).all():
             raise ValueError(f"{path}: CH{ch['channel']} has an invalid joint-axis offset")
         offsets.append(offset.tolist())
         raw_up.append((rotation.T @ up).tolist())
-    projection = np.asarray(projection)
-    return projection, {"profile": str(path), "method": profile["method"],
-                        "channel_joints": joints, "offsets_from_joint_axes_m": offsets,
-                        "cad_neutral_up_sensor": raw_up, "gyro_rate_projection": projection.tolist()}
+    flexion, abduction = np.asarray(flexion), np.asarray(abduction)
+    return {"flexion": flexion, "abduction": abduction}, {
+        "profile": str(path), "method": profile["method"], "channel_joints": joints,
+        "offsets_from_joint_axes_m": offsets, "cad_neutral_up_sensor": raw_up,
+        "flexion_rate_projection": flexion.tolist(),
+        "abduction_rate_projection": abduction.tolist()}
