@@ -778,3 +778,15 @@ OPENBLAS_NUM_THREADS=1 PYTHONPATH=simulation simulation/.pixi/envs/default/bin/p
 `jog-web.jsonl` 保存每次实际发送的动作与读数，不会自动更改 J1/J2 或电机映射。
 网页只绑定 `127.0.0.1`。停止按钮与关闭 MuJoCo / Ctrl+C 均会请求 STOP；
 若控制器或串口异常，使用实物断电。脉冲时间不是角度，软件限位不是机械安全限位。
+
+### 纯视觉实时 MuJoCo：手拨实物定位映射问题
+
+```bash
+OPENBLAS_NUM_THREADS=1 PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.host.vision_live --output simulation/results/live-vision-only
+```
+
+在电机停机时把手指摆到起始位，等窗口显示 `TRACKED` 后手拨实物。
+此入口不打开串口、不做 IMU 融合、不写执行器，只把当前相机解算写入 MuJoCo 的关节姿态。
+标签缺失或画面过期时保留上次有效姿态并标记失锁；在窗口按 **R** 可显式重设视觉零点。
+输出 `observations.jsonl`，其中 `applied` 表示该帧确实用于更新 MuJoCo。
