@@ -23,6 +23,28 @@ _SIM = Path(__file__).resolve().parents[2]
 _MAX_FRAME_AGE_S = 1.2
 
 
+def _straighten_display_tip(mujoco, model, tcp):
+    """Align the distal mesh to link3 at the optical viewer's neutral pose."""
+    data = mujoco.MjData(model)
+    j3, j4 = model.joint("J3").id, model.joint("J4").id
+    mujoco.mj_kinematics(model, data)
+    axis = data.xaxis[j4]
+    hinge = data.xanchor[j4]
+    parent = hinge - data.xanchor[j3]
+    tip = data.site(tcp).xpos - hinge
+    parent -= (parent @ axis) * axis
+    tip -= (tip @ axis) * axis
+    correction = np.arctan2(np.cross(tip, parent) @ axis, tip @ parent)
+    # J4's local pivot is at the link4 body origin. Change only this viewer's
+    # in-memory model, so the displayed joint still reads zero at neutral.
+    body = model.jnt_bodyid[j4]
+    delta = np.empty(4)
+    mujoco.mju_axisAngle2Quat(delta, model.jnt_axis[j4], correction)
+    mujoco.mju_mulQuat(model.body_quat[body], model.body_quat[body].copy(), delta)
+    mujoco.mj_setConst(model, data)
+    return float(np.degrees(correction))
+
+
 def _display_motion(mujoco, model, manifest):
     """A single illustrative curl; its simulated chord matches the measured tilt."""
     data = mujoco.MjData(model)
@@ -90,12 +112,14 @@ def main(argv=None):
     detector = ArucoDetector(manifest["marker_dictionary"])
     recall = ArucoDetector(manifest["marker_dictionary"], recall=True, expected_ids=_IDS)
     model = mujoco.MjModel.from_xml_path(manifest["mjcf_path"])
+    tip_correction_deg = _straighten_display_tip(mujoco, model, manifest["tcp"]["site_name"])
     data = mujoco.MjData(model)
     qadr, model_angles, model_curl = _display_motion(mujoco, model, manifest)
     reset = threading.Event()
     args.output.mkdir(parents=True, exist_ok=True)
 
-    (args.output / "reference.json").write_text(json.dumps(optical.reference, indent=2) + "\n")
+    reference = {**optical.reference, "display_only_tip_correction_deg": tip_correction_deg}
+    (args.output / "reference.json").write_text(json.dumps(reference, indent=2) + "\n")
 
     with contextlib.ExitStack() as cleanup, (args.output / "observations.jsonl").open("w") as log:
         viewer = _open_viewer(cleanup, model, data, reset)
@@ -135,7 +159,11 @@ def main(argv=None):
                 received = stamp
                 detections = detector.detect(frame)
                 if not all(i in detections for i in _IDS):
-                    detections = recall.detect(frame)
+                    # A full-size high-recall sweep can exceed the freshness
+                    # deadline. Keep full-size corners where already decoded.
+                    recovery = cv2.resize(frame, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+                    for i, corners in recall.detect(recovery).items():
+                        detections.setdefault(i, 2. * (corners + .5) - .5)
                 tags = sorted(detections)
                 result = {}
                 try:
@@ -168,6 +196,7 @@ def main(argv=None):
                 reset.clear()
                 log.write(json.dumps({"applied": state == "TRACKED", "timestamp_s": stamp,
                                       "timestamp_kind": "host_read_complete_not_exposure",
+                                      "processing_ms": (time.monotonic() - now) * 1000.,
                                       "status": state, "detail": reason, "observed_ids": tags,
                                       "displayed_deg": shown, "zero_offset_deg": offset,
                                       **result}, allow_nan=False) + "\n")
