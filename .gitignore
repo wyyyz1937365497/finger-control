@@ -20,3 +20,5 @@ artifacts/
 .pixi/
 simulation/results/
 simulation/vision/models/
+/hand_landmarker.task
+tools/.tools/

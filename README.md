@@ -43,7 +43,84 @@ uv 可自动下载所需 Python 3.11；模型准备脚本需要访问上游权�
 
 Windows 下 YOLO 默认使用 `cuda:0`，请求 CUDA 但不可用会报错，不静默退回 CPU；仅排障时显式传 `--device cpu`。Windows 相机默认索引 `0`，Linux 仍可使用 `/dev/video0`。此入口是二维视觉检测，不连接串口或启动电机。
 
-Pixi 仿真、实机 IMU 上位机和历史平板 FIFO 相机链路仍有 Linux 依赖，本分支的 Windows 固件/CUDA 视觉适配不改变这些环境。
+原 `simulation/pixi.toml`、实机 IMU 上位机和历史平板 FIFO 相机链路仍有 Linux 依赖；下面的独立 MediaPipe 仿真环境不改变这些原有入口。
+
+### MediaPipe 摄像头 → 单指仿真（Windows）
+
+本入口使用 **Python 3.12 + CPU MediaPipe Tasks + MuJoCo + Pinocchio**，不需要 YOLO、PyTorch、CUDA、PlatformIO、串口或 FreeCAD。已有 CAD 分析资产用于重新生成模型，无需重新提取 STEP。环境独立于固件 `.venv`、YOLO `simulation/vision/.venv` 和原 Linux Pixi 环境。
+
+在仓库根目录准备环境：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\setup_hand.ps1
+```
+
+脚本把 Pixi 0.84.2 下载到 `tools/.tools/`，把官方 Hand Landmarker 模型下载到根目录 `hand_landmarker.task`，校验 SHA256 后按 `simulation/hand/pixi.toml` 和 `pixi.lock` 安装。环境位于 `simulation/hand/.pixi/`；不修改系统 Python、PATH 或注册表。首次安装需要访问 GitHub、Google 模型存储、conda-forge 和 PyPI。
+
+| 依赖 | 用途 |
+|---|---|
+| MediaPipe 0.10.35 + `hand_landmarker.task` | 每只手 21 个图像/世界关键点与手侧分类 |
+| `opencv-contrib-python`（带 GUI，非 headless） | 摄像头、预览与仿真 ArUco 观测；不要同时安装其他 OpenCV 发行包 |
+| MuJoCo 3.17.0 | CAD 机械手指动力学、渲染与查看器 |
+| conda-forge Pinocchio 4.1.0 | 同一 URDF 的正运动学与雅可比；PyPI `pin` 4.1.0 没有 Windows wheel |
+| NumPy、SciPy、trimesh | 数值运算、估计/IK 与 CAD 网格生成；具体版本由锁文件固定 |
+
+先只检查摄像头，再打开联动：
+
+```powershell
+.\tools\.tools\pixi.exe run -m simulation/hand/pixi.toml track
+.\tools\.tools\pixi.exe run -m simulation/hand/pixi.toml teleop
+```
+
+`track` 打开单指选择预览；`teleop` 额外打开 MuJoCo 查看器。这两个快捷任务使用本机内置相机索引 `1`（本机 `0` 为 EV 虚拟摄像头）；其他机器的索引需要另行确认。默认左右手均可参与选择，不再固定右手食指。若只允许左手参与选择：
+
+```powershell
+.\tools\.tools\pixi.exe run --manifest-path simulation/hand/pixi.toml python hand_tracking.py --source 1 --simulate --hand Left
+```
+
+`teleop` 已包含 `--simulate`，无需单独输入这个参数。PowerShell 每次按 Enter 会执行一条完整命令，不能在 `--source 1` 后执行，再把 `--simulate` 作为下一条命令。使用上面的短任务命令可避免拆行。
+
+预览按 **R** 清除当前选择并立即停止仿真；按 **Q/Esc** 或关闭窗口退出。`--seconds 10`、`--max-frames 120` 可限时/限帧。`--no-preview` 只隐藏摄像头预览，不隐藏 `--simulate` 的仿真查看器，此时不能按 R 重选。相机打不开时检查 Windows“隐私和安全性 → 摄像头 → 允许桌面应用访问摄像头”，并关闭占用相机的其他程序。
+
+Windows 数字索引摄像头使用 DirectShow 后端。本机相机 `1` 在默认后端下曾出现“打开成功但首帧读取失败”，导致追踪脚本退出并立即关闭仿真；切换 DirectShow 后，实际相机与 MuJoCo 联动启动、`VIEWER_READY`、正常停止退出均已验证。视频文件和网络流仍使用 OpenCV 默认后端。
+
+**单指选择交互**
+
+1. 只伸出要控制的一根手指，其余四指收拢，保持约 0.25 秒。支持拇指、食指、中指、无名指和小指；选择拇指时用“竖拇指”，自然横向张开或贴掌不算。
+2. 左右完整往返三次：**起点 → 另一侧 → 返回起点算一次**。每个单程至少移动约 0.6 个图像掌宽，持续至少 0.12 秒；在 8 秒内完成。小抖动、单向滑动、两根伸指、多手同时满足条件不会锁定。
+3. 预览显示 `SELECT … 0/3`、`1/3`、`2/3` 进度；第三次完成后显示绿色 `LOCKED …`，只高亮所选指的四个关键点和三段骨链。锁定前不会发送运动目标。
+4. 锁定后弯曲所选手指或相对掌面左右摆动来控制仿真，其他手指伸开或活动不会改选。整手平移可用于选指手势，但不会直接当作机械关节角度。
+5. 所选手丢失、几何无效或身份匹配歧义时立即停止；短暂丢失只允许同侧、同局部轨迹且无歧义的重捕。连续失踪超过 1 秒或出现无法解除的身份歧义后需要重新三次选择。按 R 可随时重选其他手指，不自动跳到另一只手。
+
+**模型边界：**MediaPipe 内部仍推理整手 21 个关键点，以判断唯一伸指、建立掌坐标和关联同一只手；它不是只推理单根手指的裁剪模型。预览骨架、导出的关键点和仿真控制仅针对所选指，原始摄像头画面本身没有裁剪或匿名化。
+
+`hand_simulation.py` 按 `scene_config.json` 的关节角色，将选中指的局部几何映射为四个保守目标：
+
+| 仿真关节 | 四根长指的输入 | 当前目标范围 |
+|---|---|---|
+| J1 | MCP 出掌面屈曲幅值 | −17.5..0° |
+| J2 | 相对掌前向的掌内外展角 | −10..10° |
+| J3 | PIP 骨段弯曲 | −17.5..0° |
+| J4 | DIP 骨段弯曲 | −17.5..0° |
+
+人体屈曲幅值增大时，J1/J3/J4 向 CAD 负角度转动，指尖向掌心侧收拢。J2 横摆方向不变。
+
+拇指使用点 1/2/3/4：CMC 相对掌侧向的出平面幅值/掌内摆动对应 J1/J2，MCP/IP 骨间弯曲对应 J3/J4，不冒充与长指相同的解剖自由度。屈曲 `0..90°`、外展/摆动 `±30°` 映射到上述边界，越界饱和，左右镜像一致。**这是未标定比例映射，不是人体角度与机械角度的一一对应，屈曲幅值不能区分过伸；CAD 零位不是生理伸直位。**
+
+桥接启动即排队 `stop`，等待仿真 `LOOP_READY` 且选择器进入 `locked` 后，以最高 10Hz 发送所选指当前目标；其余状态均停止。复用原 `target/stop/quit` stdin 协议和闭环脉冲控制器，不直接写关节位置、不接触实机。退出发送 `stop/quit` 并回收子进程。Python 文件 I/O 和模型内存加载处理中文路径；Windows 无界面渲染使用 WGL，Linux 原入口继续使用 EGL。
+
+无需摄像头的准备检查：
+
+```powershell
+.\tools\.tools\pixi.exe run --manifest-path simulation/hand/pixi.toml build-model
+.\tools\.tools\pixi.exe run --manifest-path simulation/hand/pixi.toml smoke
+.\tools\.tools\pixi.exe run --manifest-path simulation/hand/pixi.toml check
+```
+
+`smoke` 运行已有停止场景，报告和截图保存在 `simulation/results/windows-smoke-stop/`；`check` 覆盖中文路径模型、运动学/渲染、五指映射及晃动/锁定/丢失/重选边界。本机还用官方 [pointing_up.jpg](https://storage.googleapis.com/mediapipe-assets/pointing_up.jpg) 构造横向移动视频，实际经 MediaPipe → 三次选择 → MuJoCo 控制 → 丢失停止/清锁验证；记录与证据在 `simulation/results/finger-selection-smoke/`。这不等同于用户实际动态手势成功率验证。
+
+**尚未启动训练。** 现有系统是参考动力学闭环仿真，不是已训练策略或 Gym 训练环境。下一步先在真实相机前完成三次选指、所选指弯曲/外展、移出画面和 R 重选联调，再确定示范数据、任务、评价指标及训练方法。`--jsonl hand-session.jsonl` 写入新的 `single-finger-1` 逐帧记录（不覆盖已有文件）：时间、状态、手侧、指名、已完成周期、所选指四个图像/世界点和目标角度；未锁定时目标为 `null`，无所选观测时关键点为 `null`。不再导出旧 `hands[]` 全手数组；这些记录本身不是已标注训练集。
+
 
 ## 1. 快速事实
 
