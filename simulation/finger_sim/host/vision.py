@@ -102,7 +102,7 @@ class _Hub:
 
 class VisualObservations:
     def __init__(self, manifest, camera_url, intrinsic_profile, output,
-                 reference_q, marker_calibration=None):
+                 reference_q, marker_calibration=None, *, relative_zero=False):
         self.output = Path(output)
         self.output.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -110,6 +110,7 @@ class VisualObservations:
         self._latest = None
         self._error = None
         self._detections = {}
+        self.relative_zero = relative_zero
         self.camera = Camera(camera_url, intrinsic_profile["image_size"][0]//2,
                              intrinsic_profile["image_size"][1]//2)
         try:
@@ -128,6 +129,8 @@ class VisualObservations:
             self.camera.close()
             raise
         self.marker_mounts_source = "fitted_profile" if marker_calibration is not None else "CAD_nominal"
+        if relative_zero:
+            self.marker_mounts_source = "awaiting_relative_reference"
         self.hub = _Hub(self.camera)
         self._detect_thread = threading.Thread(target=self._detect, name="aruco-pose", daemon=True)
         self._display_thread = threading.Thread(target=self._display, name="aruco-preview", daemon=True)
@@ -178,9 +181,16 @@ class VisualObservations:
                 detections = self.detector.detect(frame)
                 with self._lock:
                     self._detections = detections
-                if index == 0 or rejected >= 3:
-                    if self._refit(frame, detections):
-                        rejected = 0
+                if self.relative_zero:
+                    # The operator holds zero during startup. Once fitted, a
+                    # later loss of tracking must not turn a displaced pose
+                    # into another zero.
+                    if self.refits == 0:
+                        if not self._refit(frame, detections):
+                            continue
+                        self.marker_mounts_source = "one_shot_relative_reference"
+                elif (index == 0 or rejected >= 3) and self._refit(frame, detections):
+                    rejected = 0
                 result = self.estimator.update(None, timestamp_s=stamp,
                                                detections=detections)
                 if result["status"] != "tracked":

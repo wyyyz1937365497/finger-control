@@ -754,3 +754,15 @@ PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python -m finger_sim.hos
 - 默认只检查，不发 `ARM`/`MOVE`。ID0 必须刚性固定在**底座**上，且标签平面与相对运动平面平行。每帧只用 ID0 解平移和绕该平面法向 Z 的偏航；不把俯仰、滚转或连杆运动吸收进相机定位。连续三帧视觉目标、四关节解和静置 IMU 重力方向一致才确认到零。
 - 标签不可见、底座平面模型重投影超限或四路 IMU 不新鲜时，不继续驱动。实际俯仰或滚转、改变镜头/画幅、重装标签或 IMU 后，应检查并重新采集参考；加速度计本身不能判定绕重力轴的转角。
 - `--move` 才允许逐次短脉冲；先清空机构行程、确认供电与急停。每次脉冲后停机，再取反馈；闭环运动不等同于静态到零检查。
+
+### 扎带 IMU：从当前静置位做增量 EKF
+
+```bash
+OPENBLAS_NUM_THREADS=1 PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
+  -m finger_sim.host.imu --relative-zero --channel-joints 4 3 2 1 \
+  --camera-url tcp://127.0.0.1:8081 \
+  --camera-intrinsics simulation/results/jetson-camera-intrinsics-nominal.json \
+  --output simulation/results/live-relative-zero
+```
+
+静置采集 CH0～3 的原始重力方向和陀螺零偏，按操作者当前姿态设相对零点，不读取绝对安装档案。保持姿态直到首个视觉锁定；本次会话只在零点拟合一次视觉标签，之后丢锁不会重新定义零位。`reference.json` 保存本次零点，`report.json` 记录超出 30° 原始重力方向门限的观测数。该门限只决定静置重力量测是否进入 EKF，不改变关节软限、数据新鲜度或滤波创新检验。静置不能辨识 IMU 绕重力方向的安装角；名义航向只用于只读估计。该模式禁用 `--demo-motor`。

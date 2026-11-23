@@ -28,6 +28,8 @@ from .protocol import SerialTransport
 
 SIM_DIR = Path(__file__).resolve().parents[2]
 MAX_AGE_S = 0.25
+RELATIVE_GRAVITY_GATE_DEG = 30.0
+_RELATIVE_GRAVITY_COS = np.cos(np.radians(RELATIVE_GRAVITY_GATE_DEG))
 
 
 class LiveImuEstimator:
@@ -35,10 +37,15 @@ class LiveImuEstimator:
 
     def __init__(self, manifest, channel_joints=(1, 2, 3, 4),
                  reference_deg=(0, 0, 0, 0), stationary_s=2.0, calibration=None,
-                 fusion_history_s=None, allow_declared_mounts=False):
+                 fusion_history_s=None, allow_declared_mounts=False, relative_zero=False):
         self.manifest = manifest
+        self.relative_zero = bool(relative_zero)
+        if self.relative_zero and (calibration is not None or np.any(np.asarray(reference_deg) != 0)):
+            raise ValueError("relative zero uses a fresh stationary sample and no absolute mount profile")
+        self.relative_gravity_unit = None
+        self.relative_gravity_rejected = [0] * 4
         self.calibration = None if calibration is None else validate_profile(manifest, calibration)
-        self.declared_mounts = bool(calibration is None and allow_declared_mounts)
+        self.declared_mounts = bool(calibration is None and (allow_declared_mounts or self.relative_zero))
         if fusion_history_s is not None and self.calibration is None and not self.declared_mounts:
             raise ValueError("visual/IMU fusion requires measured IMU channel and mount calibration")
         self.fusion_history_s = fusion_history_s
@@ -99,6 +106,9 @@ class LiveImuEstimator:
                              "R_body_sensor": R_bs.tolist(),
                              "gyro_bias_rad_s": bias.tolist(),
                              "mean_accel_m_s2": accel.tolist()})
+        if self.relative_zero:
+            gravity_sensor = np.asarray([c["mean_accel_m_s2"] for c in channels])
+            self.relative_gravity_unit = gravity_sensor / np.linalg.norm(gravity_sensor, axis=1, keepdims=True)
         self.ekf = JointEkf(self.manifest, assignments, estimate_bias=False,
                            vision_reset_chi2=float("inf"),
                            q_noise_rad_per_sqrt_s=2e-2,
@@ -118,6 +128,10 @@ class LiveImuEstimator:
             "base_assumption": "fixed, no base IMU",
             "channels": channels,
         }
+        if self.relative_zero:
+            self.reference.update(mount_source="stationary_gravity_alignment_to_nominal_heading",
+                                  zero_kind="operator_relative_start_pose",
+                                  relative_gravity_gate_deg=RELATIVE_GRAVITY_GATE_DEG)
 
     def update(self, packets, now_s=None):
         now_s = time.monotonic() if now_s is None else float(now_s)
@@ -196,7 +210,12 @@ class LiveImuEstimator:
                 gate = None
                 if abs(norm - self.ekf.g_norm) <= self.ekf.accel_gate_frac * self.ekf.g_norm:
                     if np.linalg.norm(gyro - bias) <= self.ekf.gyro_static_rad_s:
-                        gate = accel / max(norm, 1e-9)
+                        unit = accel / norm
+                        if (self.relative_gravity_unit is not None and
+                                float(unit @ self.relative_gravity_unit[channel]) < _RELATIVE_GRAVITY_COS):
+                            self.relative_gravity_rejected[channel] += 1
+                        else:
+                            gate = unit
                 measurements.append({"name": f"imu_ch{channel}", "gyro": gyro, "gate": gate})
             self.filter_host_s = device_s + self.host_device_offset_s
             if self.history is None:
@@ -275,6 +294,8 @@ class LiveImuEstimator:
             "vision": self.last_visual,
             "fusion_history": None if self.history is None else self.history.diagnostics(),
         }
+        if self.relative_zero:
+            result["relative_gravity_rejected_ch0_to_ch3"] = self.relative_gravity_rejected.copy()
         return result
 
 
@@ -324,6 +345,8 @@ def main(argv=None):
     parser.add_argument("--vision-history-s", type=float, default=8.)
     parser.add_argument("--allow-declared-mounts", action="store_true",
                         help="interim fusion with nominal manifest mounts; reported unverified")
+    parser.add_argument("--relative-zero", action="store_true",
+                        help="read-only EKF zero from the held start pose, with a 30-degree gravity gate")
     parser.add_argument("--camera-time-uncertainty-s", type=float, default=.1,
                         help="assumed receive-to-exposure timing uncertainty, not measured latency")
     parser.add_argument("--demo-motor", type=int, choices=(0, 1, 2, 3, 4), default=0,
@@ -336,10 +359,17 @@ def main(argv=None):
         parser.error("seconds must be finite and non-negative")
     manifest = json.loads(args.manifest.read_text())
     calibration = None if args.calibration is None else json.loads(args.calibration.read_text())
+    if args.relative_zero:
+        if calibration is not None or args.reference_pose_deg is not None or args.marker_calibration is not None:
+            parser.error("--relative-zero acquires a new IMU/visual zero; do not supply absolute references")
+        if args.demo_motor:
+            parser.error("--relative-zero cannot drive motors")
+        if args.channel_joints is None:
+            parser.error("--relative-zero requires known --channel-joints in CH0..CH3 order")
     if args.camera_url and (args.camera_intrinsics is None
-                            or (calibration is None and not args.allow_declared_mounts)):
-        parser.error("camera fusion requires --camera-intrinsics and a measured --calibration IMU "
-                     "profile (or explicit --allow-declared-mounts)")
+                            or (calibration is None and not (args.allow_declared_mounts or args.relative_zero))):
+        parser.error("camera fusion requires --camera-intrinsics and one of "
+                     "--calibration, --relative-zero or --allow-declared-mounts")
     if (not np.isfinite(args.vision_history_s) or args.vision_history_s <= 0
             or not np.isfinite(args.camera_time_uncertainty_s) or args.camera_time_uncertainty_s < 0):
         parser.error("vision history must be positive; camera timing uncertainty must be non-negative")
@@ -352,10 +382,15 @@ def main(argv=None):
     if args.reference_pose_deg is None:
         args.reference_pose_deg = (np.degrees(calibration["reference_q_rad"]).tolist()
                                    if calibration is not None else [0, 0, 0, 0])
-    session = LiveImuEstimator(manifest, args.channel_joints,
-                               args.reference_pose_deg, args.stationary_s, calibration,
-                               fusion_history_s=args.vision_history_s if args.camera_url else None,
-                               allow_declared_mounts=args.allow_declared_mounts)
+
+    def new_estimator():
+        return LiveImuEstimator(manifest, args.channel_joints,
+                                args.reference_pose_deg, args.stationary_s, calibration,
+                                fusion_history_s=args.vision_history_s if args.camera_url else None,
+                                allow_declared_mounts=args.allow_declared_mounts,
+                                relative_zero=args.relative_zero)
+
+    session = new_estimator()
     args.output.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     reset_requested = threading.Event()
@@ -364,6 +399,8 @@ def main(argv=None):
               "camera_used": bool(args.camera_url),
               "mode": "vision_imu_read_only" if args.camera_url else "imu_read_only",
               "channel_joints": args.channel_joints, "reference_pose_deg": args.reference_pose_deg}
+    if args.relative_zero:
+        report["zero_kind"] = "operator_relative_start_pose"
     result = session.update({})
     last_status = None
     last_print = 0.0
@@ -393,13 +430,20 @@ def main(argv=None):
     transport = None
     try:
         with contextlib.ExitStack() as cleanup:
-            if args.camera_url:
+            camera_cleanup = cleanup.enter_context(contextlib.ExitStack())
+
+            def start_vision():
                 from .vision import VisualObservations
-                vision = VisualObservations(
+                instance = VisualObservations(
                     manifest, args.camera_url, json.loads(args.camera_intrinsics.read_text()),
                     args.output / "vision", session.reference_q,
-                    None if args.marker_calibration is None else json.loads(args.marker_calibration.read_text()))
-                cleanup.callback(vision.close)
+                    None if args.marker_calibration is None else json.loads(args.marker_calibration.read_text()),
+                    relative_zero=args.relative_zero)
+                camera_cleanup.callback(instance.close)
+                return instance
+
+            if args.camera_url and not args.relative_zero:
+                vision = start_vision()
             transport = SerialTransport(args.port, args.baud, stream_hz=20,
                                         auto_arm=False, threaded=False)
             cleanup.callback(transport.close)
@@ -419,16 +463,19 @@ def main(argv=None):
                     break
                 if reset_requested.is_set():
                     resets = session.reference_resets + 1
-                    session = LiveImuEstimator(manifest, args.channel_joints,
-                                               args.reference_pose_deg, args.stationary_s, calibration,
-                                               fusion_history_s=args.vision_history_s if args.camera_url else None,
-                                               allow_declared_mounts=args.allow_declared_mounts)
+                    if args.relative_zero:
+                        camera_cleanup.close()
+                        vision = None
+                    session = new_estimator()
                     session.reference_resets = resets
                     reference_saved = False
                     pending_visual = latest_visual = None
                     reset_requested.clear()
                     print("[reference] R pressed; keep all IMUs still again", flush=True)
                 packets = transport.imu_packets(MAX_AGE_S)
+                # Foreground polling stamps newly received packets inside
+                # imu_packets(); an earlier clock would reject them as future.
+                now = time.monotonic()
                 result = session.update(packets, now)
                 if vision is not None:
                     observed = vision.take_latest()  # Propagates worker/decode errors to this foreground loop.
@@ -461,6 +508,9 @@ def main(argv=None):
                     _save(args.output / "reference.json", session.reference)
                     reference_saved = True
                     print("IMU_REFERENCE_READY", flush=True)
+                    if args.relative_zero and args.camera_url:
+                        print("[reference] Keep holding zero until the camera locks.", flush=True)
+                        vision = start_vision()
                 if args.demo_motor and session.ekf is not None:
                     stage = demo["stage"]
                     if stage == 0:
