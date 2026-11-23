@@ -24,6 +24,14 @@ def _angle(a, b):
     return float(np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b)), a @ b)))
 
 
+def _capture_frames(path, size, field, label):
+    report = json.loads(path.read_text())
+    if report.get(field) != label or tuple(report["image_size"]) != size:
+        raise ValueError(f"reference {path} is not a labelled {label} capture at {size}")
+    return [{int(i): np.asarray(c) for i, c in frame["corners_px"].items()}
+            for frame in report["frames"]]
+
+
 class OpticalFlexion:
     """Signed tilt of the ID1→ID4 chord in the measured fore/aft plane.
 
@@ -38,17 +46,29 @@ class OpticalFlexion:
         self.distortion = np.asarray(camera["distortion"])
         self.points = {int(m["id"]): np.asarray(m["corners_marker_m"])
                        for m in manifest["markers"] if m["id"] in _IDS}
-        self.neutral = self._reference(neutral_path, "reference", "operator_confirmed_mechanical_zero")
-        forward = self._reference(forward_path, "operator_label", "forward_flexion")
+        neutral_frames = _capture_frames(neutral_path, self.size, "reference",
+                                         "operator_confirmed_mechanical_zero")
+        forward_frames = _capture_frames(forward_path, self.size, "operator_label", "forward_flexion")
+        self.neutral = self._reference(neutral_path, neutral_frames)
+        forward = self._reference(forward_path, forward_frames)
         tilt = _angle(self.neutral, forward)
         if not 5. <= tilt < 60.:
             raise ValueError(f"forward example must be distinct from neutral (measured {tilt:.1f} deg)")
         self.forward = _unit(forward - (forward @ self.neutral) * self.neutral)
         self.plane_normal = np.cross(self.neutral, self.forward)
+        self.base_neutral_lean_deg = self._base_reference(neutral_path, neutral_frames)
         self.reference = {"neutral_capture": str(neutral_path), "forward_capture": str(forward_path),
                           "neutral_chord_in_id0": self.neutral.tolist(),
+                          "base_neutral_lean_deg": self.base_neutral_lean_deg,
                           "forward_direction_in_id0": self.forward.tolist(),
                           "forward_example_deg": tilt}
+
+    def _poses(self, tag, pixels):
+        candidates = _pnp_candidates(self.points[tag], pixels, self.K, self.distortion)
+        if not candidates or candidates[0][0] > _MAX_REPROJECTION_PX:
+            raise ValueError(f"unreliable PnP for ID{tag}")
+        ceiling = min(_MAX_REPROJECTION_PX, candidates[0][0] + _BRANCH_MARGIN_PX)
+        return [p for p in candidates if p[0] <= ceiling]
 
     def _directions(self, detections):
         missing = set(_IDS) - detections.keys()
@@ -57,12 +77,8 @@ class OpticalFlexion:
         options = {}
         errors = {}
         for tag in _IDS:
-            candidates = _pnp_candidates(self.points[tag], detections[tag], self.K, self.distortion)
-            if not candidates or candidates[0][0] > _MAX_REPROJECTION_PX:
-                raise ValueError(f"unreliable PnP for ID{tag}")
-            errors[tag] = candidates[0][0]
-            ceiling = min(_MAX_REPROJECTION_PX, candidates[0][0] + _BRANCH_MARGIN_PX)
-            options[tag] = [p for p in candidates if p[0] <= ceiling]
+            options[tag] = self._poses(tag, detections[tag])
+            errors[tag] = options[tag][0][0]
         directions = []
         for base, proximal, distal in itertools.product(*(options[i] for i in _IDS)):
             # Positions in the same camera frame; common translation cancels.
@@ -76,13 +92,9 @@ class OpticalFlexion:
             raise ValueError(f"competing PnP poses disagree by {spread:.1f} deg")
         return directions[0], errors, spread
 
-    def _reference(self, path, field, label):
-        report = json.loads(path.read_text())
-        if report.get(field) != label or tuple(report["image_size"]) != self.size:
-            raise ValueError(f"reference {path} is not a labelled {label} capture at {self.size}")
+    def _reference(self, path, frames):
         directions = []
-        for frame in report["frames"]:
-            detections = {int(i): np.asarray(c) for i, c in frame["corners_px"].items()}
+        for detections in frames:
             try:
                 direction, _, _ = self._directions(detections)
             except ValueError:
@@ -94,6 +106,37 @@ class OpticalFlexion:
         if np.quantile([_angle(center, v) for v in directions], .9) > _MAX_BRANCH_SPREAD_DEG:
             raise ValueError(f"{path} did not hold a stable pose")
         return center
+
+    def _base_reference(self, path, frames):
+        # On this rig ID0 lies flat on the table and ID1's normal is
+        # approximately parallel to the horizontal J1 hinge. Use that
+        # constraint to reject the reflected planar ID1 pose.
+        max_axis_tilt = np.sin(np.radians(12.))
+        angles = []
+        for detections in frames:
+            if not {0, 1} <= detections.keys():
+                continue
+            try:
+                bases = self._poses(0, detections[0])
+                links = self._poses(1, detections[1])
+            except ValueError:
+                continue
+            options = []
+            for base, link in itertools.product(bases, links):
+                marker = cv2.Rodrigues(base[1])[0].T @ cv2.Rodrigues(link[1])[0]
+                up, axis = marker[:, 1], marker[:, 2]
+                alignment = axis @ self.plane_normal
+                if abs(axis[2]) > max_axis_tilt or abs(alignment) < .25:
+                    continue
+                # ID0 +Z is up; pick the sign of the hinge that points
+                # toward increasing optical flexion.
+                sine = (up[0] * axis[1] - up[1] * axis[0]) * np.sign(alignment)
+                options.append(np.degrees(np.arctan2(sine, up[2])))
+            if options and np.ptp(options) <= _MAX_BRANCH_SPREAD_DEG:
+                angles.append(np.median(options))
+        if len(angles) < 4 or np.ptp(angles) > _MAX_BRANCH_SPREAD_DEG:
+            raise ValueError(f"{path} has no stable base-link lean; check ID0/ID1 mounts")
+        return float(np.median(angles))
 
     def observe(self, detections):
         direction, errors, spread = self._directions(detections)

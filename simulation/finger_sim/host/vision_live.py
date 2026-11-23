@@ -23,6 +23,28 @@ _SIM = Path(__file__).resolve().parents[2]
 _MAX_FRAME_AGE_S = 1.2
 
 
+def _rotate_display_joint(mujoco, model, joint, offset_rad):
+    # Both display hinges lie at their respective body origins. Update only
+    # the viewer's model so its neutral still corresponds to zero qpos.
+    body = model.jnt_bodyid[joint]
+    delta = np.empty(4)
+    mujoco.mju_axisAngle2Quat(delta, model.jnt_axis[joint], offset_rad)
+    mujoco.mju_mulQuat(model.body_quat[body], model.body_quat[body].copy(), delta)
+
+
+def _align_display_base(mujoco, model, forward_lean_deg):
+    data = mujoco.MjData(model)
+    mujoco.mj_kinematics(model, data)
+    j1 = model.joint("J1").id
+    up = data.geom("ground").xmat.reshape(3, 3)[:, 2]
+    marker_up = data.site("marker_1").xmat.reshape(3, 3)[:, 1]
+    current = np.arctan2(np.cross(up, marker_up) @ -data.xaxis[j1], up @ marker_up)
+    # The model's positive J1 is opposite to increasing optical flexion.
+    offset = current - np.radians(forward_lean_deg)
+    _rotate_display_joint(mujoco, model, j1, offset)
+    return float(np.degrees(offset))
+
+
 def _straighten_display_tip(mujoco, model, tcp):
     """Align the distal mesh to link3 at the optical viewer's neutral pose."""
     data = mujoco.MjData(model)
@@ -35,13 +57,7 @@ def _straighten_display_tip(mujoco, model, tcp):
     parent -= (parent @ axis) * axis
     tip -= (tip @ axis) * axis
     correction = np.arctan2(np.cross(tip, parent) @ axis, tip @ parent)
-    # J4's local pivot is at the link4 body origin. Change only this viewer's
-    # in-memory model, so the displayed joint still reads zero at neutral.
-    body = model.jnt_bodyid[j4]
-    delta = np.empty(4)
-    mujoco.mju_axisAngle2Quat(delta, model.jnt_axis[j4], correction)
-    mujoco.mju_mulQuat(model.body_quat[body], model.body_quat[body].copy(), delta)
-    mujoco.mj_setConst(model, data)
+    _rotate_display_joint(mujoco, model, j4, correction)
     return float(np.degrees(correction))
 
 
@@ -112,13 +128,16 @@ def main(argv=None):
     detector = ArucoDetector(manifest["marker_dictionary"])
     recall = ArucoDetector(manifest["marker_dictionary"], recall=True, expected_ids=_IDS)
     model = mujoco.MjModel.from_xml_path(manifest["mjcf_path"])
+    base_correction_deg = _align_display_base(mujoco, model, optical.base_neutral_lean_deg)
     tip_correction_deg = _straighten_display_tip(mujoco, model, manifest["tcp"]["site_name"])
     data = mujoco.MjData(model)
+    mujoco.mj_setConst(model, data)
     qadr, model_angles, model_curl = _display_motion(mujoco, model, manifest)
     reset = threading.Event()
     args.output.mkdir(parents=True, exist_ok=True)
 
-    reference = {**optical.reference, "display_only_tip_correction_deg": tip_correction_deg}
+    reference = {**optical.reference, "display_only_base_correction_deg": base_correction_deg,
+                 "display_only_tip_correction_deg": tip_correction_deg}
     (args.output / "reference.json").write_text(json.dumps(reference, indent=2) + "\n")
 
     with contextlib.ExitStack() as cleanup, (args.output / "observations.jsonl").open("w") as log:
