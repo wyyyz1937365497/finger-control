@@ -346,17 +346,24 @@ def main(argv=None):
     parser.add_argument("--allow-declared-mounts", action="store_true",
                         help="interim fusion with nominal manifest mounts; reported unverified")
     parser.add_argument("--relative-zero", action="store_true",
-                        help="read-only EKF zero from the held start pose, with a 30-degree gravity gate")
+                        help="EKF zero from the held start pose, with a 30-degree gravity gate")
     parser.add_argument("--camera-time-uncertainty-s", type=float, default=.1,
                         help="assumed receive-to-exposure timing uncertainty, not measured latency")
     parser.add_argument("--demo-motor", type=int, choices=(0, 1, 2, 3, 4), default=0,
                         help="after reference, pulse this motor forward then reverse once; 0 disables")
     parser.add_argument("--demo-ms", type=int, default=40)
+    parser.add_argument("--jog-web-port", type=int,
+                        help="explicitly enable the localhost motor mapping probe on this port")
     parser.add_argument("--manifest", type=Path, default=SIM_DIR / "models/manifest.json")
     parser.add_argument("--output", type=Path, default=SIM_DIR / "results/live-imu")
     args = parser.parse_args(argv)
     if not np.isfinite(args.seconds) or args.seconds < 0:
         parser.error("seconds must be finite and non-negative")
+    if args.jog_web_port is not None:
+        if not 1024 <= args.jog_web_port <= 65535:
+            parser.error("--jog-web-port must be in 1024..65535")
+        if not args.relative_zero or not args.camera_url or args.demo_motor:
+            parser.error("--jog-web-port requires --relative-zero and a camera; no --demo-motor")
     manifest = json.loads(args.manifest.read_text())
     calibration = None if args.calibration is None else json.loads(args.calibration.read_text())
     if args.relative_zero:
@@ -401,6 +408,8 @@ def main(argv=None):
               "channel_joints": args.channel_joints, "reference_pose_deg": args.reference_pose_deg}
     if args.relative_zero:
         report["zero_kind"] = "operator_relative_start_pose"
+    if args.jog_web_port is not None:
+        report["mode"] = "vision_imu_web_jog"
     result = session.update({})
     last_status = None
     last_print = 0.0
@@ -420,8 +429,10 @@ def main(argv=None):
         vadr = [model.jnt_dofadr[j] for j in joint_ids]
         data.qpos[qadr] = session.reference_q
         mujoco.mj_forward(model, data)
-    print(f"[imu] {args.port} @ {args.baud}; foreground serial, read-only, "
-          f"camera={args.camera_url}; no ARM/MOVE/STOP", flush=True)
+    print(f"[imu] {args.port} @ {args.baud}; camera={args.camera_url}; "
+          + ("single-pulse mapping probe enabled" if args.jog_web_port is not None
+             else "read-only; no ARM/MOVE/STOP" if not args.demo_motor
+             else "bounded demo pulses enabled"), flush=True)
     print(f"[reference] Keep the base fixed and all IMUs still for {args.stationary_s:g}s. "
           f"MPU0..3 -> J{args.channel_joints}; current pose = {args.reference_pose_deg} deg. "
           + ("Measured IMU mapping/mounts loaded. R refreshes bias at the reference pose."
@@ -444,10 +455,18 @@ def main(argv=None):
 
             if args.camera_url and not args.relative_zero:
                 vision = start_vision()
-            transport = SerialTransport(args.port, args.baud, stream_hz=20,
-                                        auto_arm=False, threaded=False)
+            transport = SerialTransport(args.port, args.baud, auto_arm=False, threaded=False,
+                                        stream_hz=20 if args.jog_web_port is None else 0)
             cleanup.callback(transport.close)
             cleanup.callback(transport.send, "STREAM 0")
+            jog = None
+            if args.jog_web_port is not None:
+                from .jog_web import JogWeb
+                time.sleep(2.5)  # opening some ESP32 ports resets the board
+                jog = JogWeb(args.jog_web_port, manifest, args.output, transport)
+                cleanup.callback(jog.close)
+                transport.send("STREAM 20")
+                print(f"JOG_WEB_READY {jog.url}/", flush=True)
             raw_log = cleanup.enter_context((args.output / "measurements.jsonl").open("w"))
             trace_file = cleanup.enter_context((args.output / "trace.csv").open("w", newline=""))
             trace = csv.writer(trace_file)
@@ -463,6 +482,8 @@ def main(argv=None):
                     break
                 if reset_requested.is_set():
                     resets = session.reference_resets + 1
+                    if jog is not None:
+                        jog.reset()
                     if args.relative_zero:
                         camera_cleanup.close()
                         vision = None
@@ -502,6 +523,8 @@ def main(argv=None):
                         result["status"] = ("fused" if result["camera_calibrated"] and
                                              session.last_visual is not None and
                                              session.last_visual["accepted"] else "imu_predicted")
+                if jog is not None:
+                    jog.tick(result, now)
                 if session.ekf is None and now - started > 30 and session.reference_resets == 0:
                     raise RuntimeError("stationary reference not acquired in 30s; check four channels and hold still")
                 if session.reference is not None and not reference_saved:
@@ -545,8 +568,9 @@ def main(argv=None):
                     # set_texts takes the viewer mutex internally.
                     viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100,
                                       mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                                      ("LIVE ESP32 IMU + ArUco EKF / READ ONLY\n" if vision is not None
-                                       else "LIVE ESP32 IMU / NO CAMERA / READ ONLY\n") +
+                                      ("LIVE ESP32 IMU + ArUco EKF / WEB JOG\n" if jog is not None else
+                                       "LIVE ESP32 IMU + ArUco EKF / READ ONLY\n" if vision is not None else
+                                       "LIVE ESP32 IMU / NO CAMERA / READ ONLY\n") +
                                       "Status\nFresh channels\nJ1 J2 J3 J4 (deg)\nReference",
                                       "\n" + result["status"] + "\n"
                                       + str(result["fresh_channels"]) + "\n"
