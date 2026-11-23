@@ -702,7 +702,7 @@ M2～M4 尚未激励，M1 反向也未完成，因此完整通道↔连杆、电
 
 用户已确认当前识别效果足够，冻结检测方案，不再追加识别试验；下一步直接做 IMU＋图像 EKF 融合与虚拟机械指映射。神经网络不进入当前检测链；主固件仍为既有 IMU＋电机入口，未改动或启用电机。
 
-- 相机：`wyyyz@192.168.50.134` 的 Jetson Nano CSI，原生 3264×2464，经 SSH 隧道接收 H.264/Matroska。
+- 相机：`wyyyz@172.31.250.134` 的 Jetson Nano CSI，原生 3264×2464，经 SSH 隧道接收 H.264/Matroska。
 - 单一实拍入口仍为 `simulation/vision/live_benchmark.py`，现已移除神经检测分支及权重依赖，默认使用高检出率模式。
 - 共用检测器为 `simulation/finger_sim/marker_detection.py`：经典 SUBPIX、扩大自适应阈值窗口、AprilTag 四边形检测、ArUco3、多尺度、CLAHE/锐化。**字典始终是现有 `DICT_4X4_50`，不是把 ArUco 贴纸当作 AprilTag 家族解码。**
 - 新候选在未增强的原始像素上重新透视展开、检查黑边及编码，纠错不超过字典预算；同一 ID 出现在冲突位置时拒绝，不以期望位置或上一帧角点补齐。0～4 的 ID 范围来自既有 manifest，范围外候选单独记录，不混入四关节观测。
@@ -712,7 +712,7 @@ M2～M4 尚未激励，M1 反向也未完成，因此完整通道↔连杆、电
 
 ```bash
 # 远端推流已有时只需建立隧道，不重复占用 CSI
-ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 wyyyz@192.168.50.134
+ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 wyyyz@172.31.250.134
 # 本机原生分辨率检测；Q/Esc/关闭窗口退出。--standard 可切回基线。
 QT_QPA_PLATFORM=xcb simulation/vision/.venv/bin/python -u \
   simulation/vision/live_benchmark.py --show --seconds 900 \
