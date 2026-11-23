@@ -741,3 +741,16 @@ EKF counts: vision_ok=210 vision_rejected=0 gyro_ok=6365
 - 可复用测试固件：`motor_pulse_test`，命令 `M <1-4> <FWD|REV> <ms>`，只按通电时长控制，最大 5000ms，单电机、到时自动停。
 
 边界：视觉解算在运动/回差下会短暂掉锁，IMU 单独积分会漂移；当前融合结果可用于观测与调试，不能宣称已完成毫米级实物标定，也不应直接作为视觉伺服闭环的精度依据。
+
+## 实物机械零位：平移补偿与 IMU 复核
+
+把机构手动放到确认过的机械零位，再记录 0～4 号 ArUco 角点和静止时四路 IMU。`finger_sim.host.zero_reference <采集目录>` 从 `capture.json` 和 `imu.jsonl` 生成 `zero-reference.json`，用未参与拟合的画面和静置窗口复核。档案记录 ID1～4 相对底座 ID0 的三维平移、旋转和四路重力方向/陀螺零偏。此处机械零位由操作者确认，不代表已独立测量其与 CAD 零位的误差。
+
+```bash
+PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python -m finger_sim.host.home_pose \
+  --zero-reference <采集目录>/zero-reference.json --output <报告目录>
+```
+
+- 默认只检查，不发 `ARM`/`MOVE`。ID0 必须刚性固定在**底座**上，且标签平面与相对运动平面平行。每帧只用 ID0 解平移和绕该平面法向 Z 的偏航；不把俯仰、滚转或连杆运动吸收进相机定位。连续三帧视觉目标、四关节解和静置 IMU 重力方向一致才确认到零。
+- 标签不可见、底座平面模型重投影超限或四路 IMU 不新鲜时，不继续驱动。实际俯仰或滚转、改变镜头/画幅、重装标签或 IMU 后，应检查并重新采集参考；加速度计本身不能判定绕重力轴的转角。
+- `--move` 才允许逐次短脉冲；先清空机构行程、确认供电与急停。每次脉冲后停机，再取反馈；闭环运动不等同于静态到零检查。
