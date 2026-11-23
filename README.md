@@ -779,18 +779,25 @@ OPENBLAS_NUM_THREADS=1 PYTHONPATH=simulation simulation/.pixi/envs/default/bin/p
 网页只绑定 `127.0.0.1`。停止按钮与关闭 MuJoCo / Ctrl+C 均会请求 STOP；
 若控制器或串口异常，使用实物断电。脉冲时间不是角度，软件限位不是机械安全限位。
 
-### 纯视觉实时 MuJoCo：手拨实物定位映射问题
+### 纯视觉实时 MuJoCo：直接 PnP 测整指前后屈伸
 
 ```bash
+samples=simulation/results/physical-motion
 OPENBLAS_NUM_THREADS=1 PYTHONPATH=simulation simulation/.pixi/envs/default/bin/python \
-  -m finger_sim.host.vision_live --output simulation/results/live-vision-only
+  -m finger_sim.host.vision_live \
+  --neutral-capture "$samples/zero-reference-20261123-141658/capture.json" \
+  --forward-capture "$samples/known-forward-flex-20261123-160709/capture.json" \
+  --output simulation/results/live-vision-only
 ```
 
-在电机停机时把手指摆到起始位，等窗口显示 `TRACKED` 后手拨实物。
-此入口不打开串口、不做 IMU 融合、不写执行器，只把当前相机解算写入 MuJoCo 的关节姿态。
+电机停机后，等窗口显示 `TRACKED` 再手拨实物。直接用 ID0、ID1、ID4 的 PnP，
+在底座坐标系测 ID1→ID4 连线相对零位的倾角；已知前屈样本定义正方向，后伸为负。
+不打开串口、不做 IMU 融合、不发电机命令，也不使用 CAD 反求关节角。
+MuJoCo 用单一联动弯曲姿态演示测得的倾角，J1/J3/J4 的示意角不是各关节的测量结果。
 MuJoCo 默认使用自由视角：左键拖动旋转，右键拖动平移，滚轮缩放；视觉更新不改变观察视角。
-标签缺失或画面过期时保留上次有效姿态并标记失锁；在窗口按 **R** 可显式重设视觉零点。
-输出 `observations.jsonl`，其中 `applied` 表示该帧确实用于更新 MuJoCo。
+缺少必要标签、PnP 候选歧义过大或画面过期时保留最后有效姿态。只有实物零位静止时才在窗口按 **R**；
+它只修正本次运行的零点，不改变前屈方向。`reference.json` 记录两份标定采样，
+`observations.jsonl` 中 `applied` 表示该帧确实更新了 MuJoCo。
 
 本机 Jetson Nano 输出倒置时，给 `vision_live` 加 `--rotate-preview-180`。
 该参数仅转正 `preview.jpg` 和标签叠层，ArUco 位姿解算仍使用原始像素和相机内参。

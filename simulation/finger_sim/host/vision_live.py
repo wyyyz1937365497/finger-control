@@ -1,21 +1,71 @@
-"""Display live ArUco pose in MuJoCo without opening serial or running IMU fusion."""
+"""Show direct optical whole-finger flexion live in MuJoCo; no IMU or motor I/O."""
 from __future__ import annotations
 
 import argparse
 import contextlib
+from collections import deque
 import json
 import os
 import threading
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 
+from vision.live_benchmark import Camera
+from ..marker_detection import ArucoDetector
+from .optical_flexion import OpticalFlexion, _IDS
+from .vision import _Hub
 from .imu import _open_viewer
-from .vision import VisualObservations
 
 _SIM = Path(__file__).resolve().parents[2]
 _MAX_FRAME_AGE_S = 1.2
+
+
+def _display_motion(mujoco, model, manifest):
+    """A single illustrative curl; its simulated chord matches the measured tilt."""
+    data = mujoco.MjData(model)
+    joints = [model.joint(j["name"]) for j in manifest["joints"] if j["role"] == "flexion"]
+    addrs = [int(joint.qposadr[0]) for joint in joints]
+    # The prior forward sample moved toward negative CAD J1. This convention
+    # affects the illustration only, not the PnP angle or its sign.
+    mujoco.mj_kinematics(model, data)
+    axis = -data.xaxis[joints[0].id].copy()
+
+    def chord():
+        v = data.site("marker_4").xpos - data.site("marker_1").xpos
+        return v - (v @ axis) * axis
+
+    neutral = chord()
+    low = max(-joint.range[1] for joint in joints)
+    high = min(-joint.range[0] for joint in joints)
+    curl = np.linspace(low, high, 141)
+    angles = []
+    for bend in curl:
+        data.qpos[addrs] = -bend
+        mujoco.mj_kinematics(model, data)
+        v = chord()
+        angles.append(np.degrees(np.arctan2(np.cross(neutral, v) @ axis, neutral @ v)))
+    if not np.all(np.diff(angles) > 0):
+        raise ValueError("MuJoCo illustrative flexion path is not monotonic")
+    return addrs, np.asarray(angles), -curl
+
+
+def _preview(output, image, detections, state, angle, rotate):
+    frame = cv2.rotate(image, cv2.ROTATE_180) if rotate else image.copy()
+    if detections:
+        if rotate:
+            detections = {i: np.array([frame.shape[1] - 1, frame.shape[0] - 1]) - c
+                          for i, c in detections.items()}
+        cv2.aruco.drawDetectedMarkers(frame, [c.astype(np.float32).reshape(1, 4, 2)
+                                              for c in detections.values()],
+                                      np.array(list(detections), np.int32).reshape(-1, 1))
+    text = state if angle is None else f"{state} | flexion {angle:+.1f} deg"
+    cv2.putText(frame, text, (15, 34), cv2.FONT_HERSHEY_SIMPLEX, .85, (0, 255, 255), 2)
+    temporary = output / ".preview.jpg"
+    if cv2.imwrite(str(temporary), frame, [cv2.IMWRITE_JPEG_QUALITY, 85]):
+        temporary.replace(output / "preview.jpg")
 
 
 def main(argv=None):
@@ -23,35 +73,29 @@ def main(argv=None):
     parser.add_argument("--camera-url", default="tcp://127.0.0.1:8081")
     parser.add_argument("--intrinsics", type=Path, default=_SIM / "results/jetson-camera-intrinsics-nominal.json")
     parser.add_argument("--manifest", type=Path, default=_SIM / "models/manifest.json")
+    parser.add_argument("--neutral-capture", type=Path, required=True)
+    parser.add_argument("--forward-capture", type=Path, required=True)
     parser.add_argument("--rotate-preview-180", action="store_true",
                         help="rotate preview.jpg (not the pose-estimator input)")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
 
+    cv2.setNumThreads(1)
     os.environ.setdefault("PYGLFW_LIBRARY_VARIANT", "x11")
     import mujoco
 
     manifest = json.loads(args.manifest.read_text())
     intrinsics = json.loads(args.intrinsics.read_text())
+    optical = OpticalFlexion(manifest, intrinsics, args.neutral_capture, args.forward_capture)
+    detector = ArucoDetector(manifest["marker_dictionary"])
+    recall = ArucoDetector(manifest["marker_dictionary"], recall=True, expected_ids=_IDS)
     model = mujoco.MjModel.from_xml_path(manifest["mjcf_path"])
     data = mujoco.MjData(model)
-    joint_ids = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, j["name"])
-                 for j in manifest["joints"]]
-    if any(j < 0 for j in joint_ids):
-        raise ValueError("MuJoCo is missing a manifest joint")
-    qadr = model.jnt_qposadr[joint_ids]
-    zero = np.zeros(len(qadr))
-    required_ids = {int(m["id"]) for m in manifest["markers"]}
+    qadr, model_angles, model_curl = _display_motion(mujoco, model, manifest)
     reset = threading.Event()
     args.output.mkdir(parents=True, exist_ok=True)
 
-    def start_camera(stack):
-        print("[vision] Hold the hand still until TRACKED. R captures a new relative zero.", flush=True)
-        vision = VisualObservations(manifest, args.camera_url, intrinsics, args.output,
-                                    zero, relative_zero=True,
-                                    rotate_preview_180=args.rotate_preview_180)
-        stack.callback(vision.close)
-        return vision
+    (args.output / "reference.json").write_text(json.dumps(optical.reference, indent=2) + "\n")
 
     with contextlib.ExitStack() as cleanup, (args.output / "observations.jsonl").open("w") as log:
         viewer = _open_viewer(cleanup, model, data, reset)
@@ -62,53 +106,97 @@ def main(argv=None):
             tip = data.site(manifest["tcp"]["site_name"]).xpos
             viewer.cam.lookat[:] = (base + tip) / 2.
             viewer.cam.distance = max(.28, 2.1 * np.linalg.norm(tip - base))
-        camera_cleanup = cleanup.enter_context(contextlib.ExitStack())
-        vision = start_camera(camera_cleanup)
-        state = "WAITING FOR REFERENCE"
-        last_state = None
-        last_frame_s = None
-        last = None
+        camera = Camera(args.camera_url, *optical.size)
+        hub = _Hub(camera)
+        cleanup.callback(hub.close)
+        state, reason = "WAITING FOR TAGS", ""
+        last_report = None
+        tags = []
+        received = None
+        shown = None
+        angle = None
+        seq = 0
+        offset = 0.
+        recent = deque()
+        preview_at = 0.
+        camera_failed = False
         while viewer.is_running():
-            if reset.is_set():
-                reset.clear()
-                camera_cleanup.close()
-                vision = start_camera(camera_cleanup)
-                last_frame_s = last = None
-                state = "WAITING FOR REFERENCE"
-                with viewer.lock():
-                    data.qpos[qadr] = zero
-                    mujoco.mj_forward(model, data)
-            observation = vision.take_latest()
-            if observation is not None:
-                last = observation
-                last_frame_s = observation["timestamp_s"]
-                accepted = (observation["status"] == "tracked" and
-                            observation["obs_rank"] == len(zero) and
-                            required_ids <= set(observation["observed_ids"]) and
-                            time.monotonic() - last_frame_s <= _MAX_FRAME_AGE_S)
-                log.write(json.dumps({"applied": accepted, **observation}, allow_nan=False) + "\n")
-                log.flush()
-                if accepted:
-                    with viewer.lock():
-                        data.qpos[qadr] = observation["q_rad"]
-                        mujoco.mj_forward(model, data)
-                    state = "TRACKED"
+            frame = None
+            if not camera_failed:
+                try:
+                    frame, stamp, seq = hub.latest(seq, timeout=.03)
+                except RuntimeError as error:
+                    camera_failed = True
+                    state, reason = "CAMERA LOST - HOLDING", str(error)
+            else:
+                time.sleep(.03)
+            now = time.monotonic()
+            if frame is not None:
+                received = stamp
+                detections = detector.detect(frame)
+                if not all(i in detections for i in _IDS):
+                    detections = recall.detect(frame)
+                tags = sorted(detections)
+                result = {}
+                try:
+                    size = frame.shape[1], frame.shape[0]
+                    if size != optical.size:
+                        raise ValueError(f"expected detection size {optical.size}, got {size}")
+                    result = optical.observe(detections)
+                    if time.monotonic() - stamp > _MAX_FRAME_AGE_S:
+                        raise ValueError("camera frame is stale")
+                except ValueError as error:
+                    state, reason = "VISION LOST - HOLDING", str(error)
+                    recent.clear()
                 else:
-                    state = "VISION LOST - HOLDING LAST POSE"
-                print(f"[vision] {state} tags={observation['observed_ids']} "
-                      f"rmse={observation['pixel_rmse']} "
-                      f"J1..J4={np.degrees(data.qpos[qadr]).round(2).tolist()}", flush=True)
-            elif last_frame_s is not None and time.monotonic() - last_frame_s > _MAX_FRAME_AGE_S:
-                state = "VISION STALE - HOLDING LAST POSE"
-            if observation is not None or state != last_state:
-                viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100,
-                                  mujoco.mjtGridPos.mjGRID_TOPLEFT,
-                                  "LIVE ARUCO / VISION ONLY / FREE CAMERA\nStatus\nTags\nJ1 J2 J3 J4 (deg)",
-                                  f"\n{state}\n{[] if last is None else last['observed_ids']}\n"
-                                  f"{np.degrees(data.qpos[qadr]).round(2).tolist()}"))
-                viewer.sync()
-                last_state = state
-            time.sleep(.02)
+                    raw = result["flexion_deg"]
+                    recent.append((stamp, raw))
+                    while recent and stamp - recent[0][0] > .6:
+                        recent.popleft()
+                    state, reason = "TRACKED", ""
+                    if reset.is_set():
+                        samples = np.asarray([v for _, v in recent])
+                        if len(samples) >= 4 and recent[-1][0] - recent[0][0] >= .2 and np.ptp(samples) <= 2.:
+                            offset = float(np.median(samples))
+                        else:
+                            reason = "R ignored: hold the finger still and try again"
+                    angle = (raw - offset + 180.) % 360. - 180.
+                    shown = float(np.clip(angle, model_angles[0], model_angles[-1]))
+                    with viewer.lock():
+                        data.qpos[qadr] = np.interp(shown, model_angles, model_curl)
+                        mujoco.mj_forward(model, data)
+                reset.clear()
+                log.write(json.dumps({"applied": state == "TRACKED", "timestamp_s": stamp,
+                                      "timestamp_kind": "host_read_complete_not_exposure",
+                                      "status": state, "detail": reason, "observed_ids": tags,
+                                      "displayed_deg": shown, "zero_offset_deg": offset,
+                                      **result}, allow_nan=False) + "\n")
+                log.flush()
+                if now >= preview_at:
+                    _preview(args.output, frame, detections, state, angle, args.rotate_preview_180)
+                    preview_at = now + .10
+            elif not camera_failed and received is not None and now - received > _MAX_FRAME_AGE_S:
+                state, reason = "CAMERA STALE - HOLDING", "no fresh camera frame"
+                recent.clear()
+            if reset.is_set() and state != "TRACKED":
+                reason = "R ignored: wait for fresh optical tracking"
+                reset.clear()
+            if (state, reason) != last_report:
+                print(f"[vision] {state} {reason} tags={tags} flexion_deg={angle}", flush=True)
+                last_report = (state, reason)
+            direction = "FORWARD" if angle is not None and angle > 1. else (
+                "BACKWARD" if angle is not None and angle < -1. else "NEAR ZERO")
+            measurement = "--" if angle is None else f"{angle:+.1f} deg ({direction})"
+            illustration = "--" if shown is None else f"{shown:+.1f} deg"
+            if angle != shown and angle is not None:
+                illustration += " (model limit)"
+            viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_100,
+                              mujoco.mjtGridPos.mjGRID_TOPLEFT,
+                              "OPTICAL PNP / WHOLE-FINGER FLEXION\nStatus\nDetail\nTags\n"
+                              "Optical (+ forward)\nIllustration (not joint estimates)\nZero",
+                              f"\n{state}\n{reason or '-'}\n{tags}\n{measurement}\n"
+                              f"{illustration}\nR at a steady neutral pose"))
+            viewer.sync()
     return 0
 
 
