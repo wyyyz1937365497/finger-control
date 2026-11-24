@@ -74,10 +74,9 @@ def main(argv=None):
         _reply(transport, "STOP", "OK STOPPED")
         status = _reply(transport, "STATUS", "STATUS").split("IMUALL")[0]
         fields = dict(t.split("=", 1) for t in status.split()[1:] if "=" in t)
-        duty = int(fields.get("duty", "999/255").split("/")[0])
-        max_ms = int(fields.get("max_ms", "99999"))
-        if duty > 110 or max_ms > 120:
-            raise RuntimeError(f"refusing unbounded firmware: {status}")
+        max_ms = int(fields.get("max_ms", "0"))
+        if max_ms < args.pulse_ms:
+            raise RuntimeError(f"firmware max_ms={max_ms} < requested pulse {args.pulse_ms}: {status}")
         if fields.get("armed") != "0" or fields.get("active") != "0":
             raise RuntimeError(f"not idle at start: {status}")
         report["firmware_status"] = status

@@ -1122,9 +1122,9 @@
       },
       "T_body_sensor": [
         [
+          0.0,
+          0.0,
           1.0,
-          0.0,
-          0.0,
           0.0
         ],
         [
@@ -1134,10 +1134,10 @@
           0.0
         ],
         [
+          -1.0,
           0.0,
           0.0,
-          1.0,
-          0.0
+          0.0069
         ],
         [
           0.0,
@@ -1150,8 +1150,20 @@
       "accel_noise_std_m_s2": 0.03,
       "noise_seed": 20261026,
       "carrier": null,
-      "mounting_provenance": "assumed_body_frame",
-      "note": "SIMULATION ASSUMPTION, NOT MEASURED: sensor frame coincides with the link1 rigid-body frame (origin = J1 axis point, CAD-aligned axes at q=0). A real MPU6500 mount on link1 must be calibrated before use; nothing here is derivable from the esp32_hand circuit.",
+      "mounting_provenance": "hand_measured_2026-11-23",
+      "manual_measurement": {
+        "channel": 3,
+        "euler_x_deg": 0.0,
+        "euler_y_deg": 90.0,
+        "offset_mm": [
+          0.0,
+          0.0,
+          6.9
+        ],
+        "convention": "R_body_sensor = Rx(x) @ Ry(y), right-handed, CCW positive about +axis; offset measured from this link's own joint axis in the link frame",
+        "gravity_check": "pending: magnitude checked (|a| ~ 1 g); axis signs/order still to be confirmed against IMUALL"
+      },
+      "note": "HAND-MEASURED 2026-11-23: IMU (CH3) mount on link1, euler x=0 deg, y=90 deg, offset (0, 0, 6.9) mm from the J1 axis. Replaces the assumed identity mount. Euler order/convention is recorded in manual_measurement; verify against gravity before trusting sign.",
       "T_units": "m; body<-sensor, matching scene_config mounting spec"
     },
     {
@@ -1165,22 +1177,22 @@
       },
       "T_body_sensor": [
         [
-          1.0,
           0.0,
           0.0,
+          -1.0,
           0.0
         ],
         [
-          0.0,
           1.0,
           0.0,
-          0.0
+          0.0,
+          0.00312
         ],
         [
           0.0,
+          -1.0,
           0.0,
-          1.0,
-          0.0
+          0.02023
         ],
         [
           0.0,
@@ -1193,8 +1205,20 @@
       "accel_noise_std_m_s2": 0.03,
       "noise_seed": 20261026,
       "carrier": null,
-      "mounting_provenance": "assumed_body_frame",
-      "note": "SIMULATION ASSUMPTION, NOT MEASURED: sensor frame coincides with the link2 rigid-body frame (origin = J2 axis point, CAD-aligned axes at q=0). A real MPU6500 mount on link2 must be calibrated before use; nothing here is derivable from the esp32_hand circuit.",
+      "mounting_provenance": "hand_measured_2026-11-23",
+      "manual_measurement": {
+        "channel": 2,
+        "euler_x_deg": -90.0,
+        "euler_y_deg": -90.0,
+        "offset_mm": [
+          0.0,
+          3.12,
+          20.23
+        ],
+        "convention": "R_body_sensor = Rx(x) @ Ry(y), right-handed, CCW positive about +axis; offset measured from this link's own joint axis in the link frame",
+        "gravity_check": "pending: magnitude checked (|a| ~ 1 g); axis signs/order still to be confirmed against IMUALL"
+      },
+      "note": "HAND-MEASURED 2026-11-23: IMU (CH2) mount on link2, euler x=-90 deg, y=-90 deg, offset (0, 3.12, 20.23) mm from the J2 axis. Replaces the assumed identity mount. Euler order/convention is recorded in manual_measurement; verify against gravity before trusting sign.",
       "T_units": "m; body<-sensor, matching scene_config mounting spec"
     },
     {
@@ -1211,19 +1235,19 @@
           1.0,
           0.0,
           0.0,
-          0.0
+          0.01726
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0,
+          0.0165
         ],
         [
           0.0,
           1.0,
           0.0,
-          0.0
-        ],
-        [
-          0.0,
-          0.0,
-          1.0,
-          0.0
+          0.00655
         ],
         [
           0.0,
@@ -1236,8 +1260,20 @@
       "accel_noise_std_m_s2": 0.03,
       "noise_seed": 20261026,
       "carrier": null,
-      "mounting_provenance": "assumed_body_frame",
-      "note": "SIMULATION ASSUMPTION, NOT MEASURED: sensor frame coincides with the link3 rigid-body frame (origin = J3 axis point, CAD-aligned axes at q=0). A real MPU6500 mount on link3 must be calibrated before use; nothing here is derivable from the esp32_hand circuit.",
+      "mounting_provenance": "hand_measured_2026-11-23",
+      "manual_measurement": {
+        "channel": 1,
+        "euler_x_deg": 90.0,
+        "euler_y_deg": 0.0,
+        "offset_mm": [
+          17.26,
+          16.5,
+          6.55
+        ],
+        "convention": "R_body_sensor = Rx(x) @ Ry(y), right-handed, CCW positive about +axis; offset measured from this link's own joint axis in the link frame",
+        "gravity_check": "pending: CH1 was reported as 'none' in the last IMUALL read, so no live gravity sample yet"
+      },
+      "note": "HAND-MEASURED 2026-11-23: IMU (CH1) mount on link3, euler x=90 deg, y=0 deg, offset (17.26, 16.50, 6.55) mm from the J3 axis. Replaces the assumed identity mount. CH1 did not answer during the last IMUALL read; fix the channel before relying on it.",
       "T_units": "m; body<-sensor, matching scene_config mounting spec"
     },
     {
@@ -1251,22 +1287,22 @@
       },
       "T_body_sensor": [
         [
-          -0.099076804261,
-          0.11759271982,
-          -0.988107149606,
-          -0.022440465320401
+          1.0,
+          0.0,
+          0.0,
+          0.00737
         ],
         [
-          0.470030758857,
-          -0.86970186338,
-          -0.150631187214,
-          0.008914044362979979
+          0.0,
+          0.0,
+          -1.0,
+          0.01266
         ],
         [
-          -0.877071760226,
-          -0.479364810012,
-          0.030895085951,
-          -0.026892663112783495
+          0.0,
+          1.0,
+          0.0,
+          0.024
         ],
         [
           0.0,
@@ -1279,8 +1315,20 @@
       "accel_noise_std_m_s2": 0.03,
       "noise_seed": 20261026,
       "carrier": "Part__Feature011",
-      "mounting_provenance": "carrier_relative_proposal",
-      "note": "Carries the previous single tip_imu proposal unchanged (proposed back-side mounting frame on carrier Part__Feature011, not a measured real MPU6500 mounting transform and not derivable from the esp32_hand circuit).",
+      "mounting_provenance": "hand_measured_2026-11-23",
+      "manual_measurement": {
+        "channel": 0,
+        "euler_x_deg": 90.0,
+        "euler_y_deg": 0.0,
+        "offset_mm": [
+          7.37,
+          12.66,
+          24.0
+        ],
+        "convention": "R_body_sensor = Rx(x) @ Ry(y), right-handed, CCW positive about +axis; offset measured from this link's own joint axis in the link frame",
+        "gravity_check": "pending: CH0 magnitude checked (|a| = 9.75..10.30 m/s^2 while hand-held); axis signs/order still to be confirmed"
+      },
+      "note": "HAND-MEASURED 2026-11-23: IMU (CH0) mount on link4, euler x=90 deg, y=0 deg, offset (7.37, 12.66, 24.00) mm from the J4 axis. Replaces the previous carrier_relative_proposal matrix.",
       "T_units": "m; body<-sensor, matching scene_config mounting spec"
     }
   ],

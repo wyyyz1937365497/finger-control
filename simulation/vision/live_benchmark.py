@@ -45,6 +45,7 @@ class Camera:
         self.width, self.height = int(width), int(height)
         self.native_size = None
         self.host_read_complete_s = None
+        self.host_read_unix_s = None
         self.dropped_frames = 0
         self._frame = None
         self._stamp = None
@@ -90,6 +91,7 @@ class Camera:
                 raise RuntimeError("camera closed")
             frame, self._frame = self._frame, None
             self.host_read_complete_s = self._stamp
+            self.host_read_unix_s = time.time()
             return frame
 
     def close(self):

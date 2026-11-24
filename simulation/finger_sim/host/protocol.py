@@ -50,8 +50,9 @@ def parse_line(line: str, receipt_time: Optional[float] = None) -> Optional[Firm
     if not s:
         return None
     now = time.monotonic() if receipt_time is None else float(receipt_time)
+    unix = time.time()
     if s.startswith("IMUALL"):
-        fields: Dict[str, Any] = {"imu": {}, "receipt_time_s": now}
+        fields: Dict[str, Any] = {"imu": {}, "receipt_time_s": now, "receipt_unix_s": unix}
         for tok in s.split(";"):
             tok = tok.strip()
             if not tok:
@@ -90,7 +91,7 @@ def parse_line(line: str, receipt_time: Optional[float] = None) -> Optional[Firm
                 "seq": seq, "device_t_us": t_us, "valid": valid,
                 "ax": vals[0], "ay": vals[1], "az": vals[2],
                 "gx": vals[3], "gy": vals[4], "gz": vals[5],
-                "receipt_time_s": now,
+                "receipt_time_s": now, "receipt_unix_s": unix,
             }
         return FirmwareEvent("imu_all", fields)
     if s.startswith("IMU "):
@@ -116,7 +117,7 @@ def parse_line(line: str, receipt_time: Optional[float] = None) -> Optional[Firm
                 "az": float(kv.get("az", "0")),
                 "gx": float(kv.get("gx", "0")), "gy": float(kv.get("gy", "0")),
                 "gz": float(kv.get("gz", "0")),
-                "receipt_time_s": now,
+                "receipt_time_s": now, "receipt_unix_s": unix,
             }
         except ValueError:
             return None
@@ -146,6 +147,7 @@ def _sample_to_packet(sample: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "gyro_sensor_rad_s": [sample["gx"], sample["gy"], sample["gz"]],
         "accel_sensor_m_s2": [sample["ax"], sample["ay"], sample["az"]],
         "timestamp_s": float(sample["receipt_time_s"]),
+        "timestamp_unix_s": float(sample["receipt_unix_s"]),
         "device_t_us": int(sample["device_t_us"]),
         "seq": int(sample["seq"]),
     }

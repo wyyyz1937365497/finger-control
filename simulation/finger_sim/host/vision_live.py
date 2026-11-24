@@ -158,7 +158,8 @@ class _OpticalWorker:
                 else:
                     detail = ""
                 now = time.monotonic()
-                self._put((stamp, sorted(detections), result, detail, 1000. * (now - started)))
+                self._put((stamp, sorted(detections), result, detail, 1000. * (now - started),
+                           getattr(hub.camera, "host_read_unix_s", None)))
                 if now >= preview_at:
                     _preview(output, frame, detections, "LOST" if detail else "TRACKED",
                              result.get("flexion_deg"), rotate)
@@ -266,7 +267,7 @@ def main(argv=None):
                 reason = str(event)
                 recent.clear()
             elif event is not None:
-                stamp, tags, result, reason, processing_ms = event
+                stamp, tags, result, reason, processing_ms, stamp_unix = event
                 received = stamp
                 if now - stamp > _MAX_FRAME_AGE_S:
                     reason = "camera frame is stale"
@@ -293,7 +294,7 @@ def main(argv=None):
                         else:
                             reason = "R ignored: hold the finger still and try again"
                 reset.clear()
-                optical_row = {"applied": admitted, "timestamp_s": stamp,
+                optical_row = {"applied": admitted, "timestamp_s": stamp, "unix_s": stamp_unix,
                                "timestamp_kind": "host_read_complete_not_exposure",
                                "processing_ms": processing_ms, "status": state,
                                "detail": reason, "observed_ids": tags, **result}
