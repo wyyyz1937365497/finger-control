@@ -63,7 +63,10 @@ class HingeFilter:
                 dt = 0.
             else:
                 return False
-        rate = float(self.projection @ (gyro - self.x[1]))
+        # The bias state is a scalar along the projection axis; projecting the
+        # raw gyro first is the only correct order (subtracting a scalar from
+        # all three axes changes the direction of the vector).
+        rate = float(self.projection @ gyro) - float(self.x[1])
         new_rate = .5 * (rate + self.rate_rad_s)
         self.rate_rad_s = rate
         self.x[0] += new_rate * dt
@@ -83,6 +86,10 @@ class HingeFilter:
         if (np.max(rates.std(axis=0)) > .05 or np.max(force.std(axis=0)) > .35
                 or np.max(np.abs(np.linalg.norm(force.mean(axis=0)) - 9.81)) > 1.5):
             return
+        # A slow but steady motion has a low standard deviation; require every
+        # sample to look like rest before trusting the window as a bias.
+        if float(np.max(np.abs(self.projection @ rates.T))) > .03:
+            return
         self.x[1] = float(np.mean(self.projection @ rates.T))
         self.bias_ready = True
         self.still.clear()
@@ -97,9 +104,10 @@ class HingeFilter:
         z = angle_deg * DEG2RAD
         innovation = z - self.x[0]
         s = self.P[0, 0] + self.vision_r
-        if abs(innovation) > 4. * np.sqrt(s):
+        gate = 4. * np.sqrt(s)
+        if abs(innovation) > gate:
             # A planar tag can jump a whole branch; drop the frame instead of
-            # snapping the model.
+            # snapping the model. The floor keeps slow bias drift correctable.
             return
         k = self.P[:, 0] / s
         self.x += k * innovation

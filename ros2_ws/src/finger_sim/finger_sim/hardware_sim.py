@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import math
+import threading
+import time
 from pathlib import Path
 
 import cv2
@@ -69,6 +71,10 @@ class HardwareSim(Node):
         self.declare_parameter("camera_hz", 10.0)
         self.declare_parameter("width", 960)
         self.declare_parameter("height", 720)
+        # 14 mm tags at half a metre are ~30 px; pulling the virtual camera in
+        # gives the detector the corner quality the bench camera has, without
+        # the 2 fps cost of a larger offscreen buffer.
+        self.declare_parameter("camera_pull", 0.55)
         self.declare_parameter("render3d", True)
         self.declare_parameter("seed", 7)
         self.declare_parameter("tag_family", "36h11")
@@ -81,6 +87,7 @@ class HardwareSim(Node):
         self.model = mujoco.MjModel.from_xml_path(str(_model_path(mjcf, p("manifest"))))
         self.data = mujoco.MjData(self.model)
         self.model.opt.timestep = 0.001
+        self._set_camera_pull(float(p("camera_pull")))
         self.rng = np.random.default_rng(int(p("seed")))
         self.width, self.height = int(p("width")), int(p("height"))
         self.bridge = CvBridge()
@@ -127,22 +134,75 @@ class HardwareSim(Node):
         self.renderer = None
         if bool(p("render3d")):
             try:
+                global_ = self.model.vis.global_
+                global_.offwidth = max(global_.offwidth, self.width)
+                global_.offheight = max(global_.offheight, self.height)
                 self.renderer = mujoco.Renderer(self.model, self.height, self.width)
                 self.get_logger().info("offscreen renderer ready")
             except Exception as error:  # noqa: BLE001 - fall back to flat background
                 self.get_logger().warn(f"offscreen renderer unavailable: {error}")
 
+        # Rendering takes ~80 ms per frame under OSMesa; doing it on the
+        # executor thread starved the 100 Hz IMU timer. Physics stays on the
+        # main thread, rendering reads a private copy of the state.
+        self.render_data = mujoco.MjData(self.model)
+        self.state_lock = threading.Lock()
+        self.render_period = 1. / float(p("camera_hz"))
+        self.rendering = threading.Event()
+        self.rendering.set()
+        self.render_thread = threading.Thread(target=self._render_loop, daemon=True)
         self.create_timer(1. / float(p("imu_hz")), self.imu_tick)
-        self.create_timer(1. / float(p("camera_hz")), self.camera_tick)
+        self.render_thread.start()
         self.create_timer(0.02, self.truth_tick)
         self.get_logger().info("hardware sim up (disarmed; call /finger/arm)")
 
     # ---------------------------------------------------------------- helpers
+    def _set_camera_pull(self, pull):
+        name = self.manifest["camera"]["name"]
+        camera_id = self.model.camera(name).id
+        data = mujoco.MjData(self.model)
+        mujoco.mj_forward(self.model, data)
+        if pull >= 1.:
+            return
+        base = data.body("base").xpos
+        tip = data.site(self.manifest["tcp"]["site_name"]).xpos
+        target = .5 * (base + tip)
+        position = np.array(self.model.cam_pos[camera_id], dtype=float)
+        new_position = target + (position - target) * pull
+        look = target - new_position
+        look /= np.linalg.norm(look)
+        z_axis = -look
+        up = np.array([0., 0., 1.])
+        x_axis = np.cross(up, z_axis)
+        if np.linalg.norm(x_axis) < 1e-6:
+            x_axis = np.array([1., 0., 0.])
+        x_axis /= np.linalg.norm(x_axis)
+        y_axis = np.cross(z_axis, x_axis)
+        rotation = np.column_stack([x_axis, y_axis, z_axis])
+        quat = np.zeros(4)
+        mujoco.mju_mat2Quat(quat, rotation.ravel())
+        self.model.cam_pos[camera_id] = new_position
+        self.model.cam_quat[camera_id] = quat
+
     def _camera(self):
-        camera = self.manifest["camera"]
-        k = np.asarray(camera["K"], dtype=float)
-        dist = np.asarray(camera["distortion"], dtype=float)
-        world_from_camera = np.asarray(camera["world_from_camera_cv"], dtype=float)
+        """Intrinsics and extrinsics of the camera actually used for rendering."""
+        name = self.manifest["camera"]["name"]
+        camera_id = self.model.camera(name).id
+        data = mujoco.MjData(self.model)
+        mujoco.mj_forward(self.model, data)
+        fovy = float(self.model.cam_fovy[camera_id])
+        fy = .5 * self.height / np.tan(np.radians(fovy) * .5)
+        k = np.array([[fy, 0., self.width / 2.],
+                      [0., fy, self.height / 2.],
+                      [0., 0., 1.]])
+        dist = np.zeros(5)
+        # MuJoCo cameras look down -z with +y up; the CV frame is +z forward,
+        # +y down.
+        flip = np.diag([1., -1., -1.])
+        rotation = data.cam_xmat[camera_id].reshape(3, 3) @ flip
+        world_from_camera = np.eye(4)
+        world_from_camera[:3, :3] = rotation
+        world_from_camera[:3, 3] = data.cam_xpos[camera_id]
         return k, dist, world_from_camera
 
     def _sensor_pose(self, joint):
@@ -179,6 +239,11 @@ class HardwareSim(Node):
     def _step(self, steps=10):
         now = self.get_clock().now().nanoseconds * 1e-9
         active = now - self.last_cmd < .5
+        with self.state_lock:
+            self._step_locked(steps, active)
+        return active
+
+    def _step_locked(self, steps, active):
         for _ in range(steps):
             if active:
                 for index, j in enumerate(range(1, 5)):
@@ -189,7 +254,6 @@ class HardwareSim(Node):
             else:
                 self.data.ctrl[:] = 0.
             mujoco.mj_step(self.model, self.data)
-        return active
 
     def imu_tick(self):
         self._step(int(round(1. / (100. * self.model.opt.timestep))))
@@ -235,9 +299,23 @@ class HardwareSim(Node):
         self.truth_pub.publish(msg)
 
     # ----------------------------------------------------------------- camera
+    def _render_loop(self):
+        while self.rendering.is_set():
+            time.sleep(self.render_period)
+            try:
+                self.camera_tick()
+            except Exception as error:  # noqa: BLE001 - keep the simulator alive
+                self.get_logger().warn(f"render failed: {error}")
+
     def camera_tick(self):
+        with self.state_lock:
+            self.render_data.qpos[:] = self.data.qpos
+            self.render_data.qvel[:] = self.data.qvel
+            self.render_data.time = self.data.time
+        mujoco.mj_forward(self.model, self.render_data)
+        data = self.render_data
         if self.renderer is not None:
-            self.renderer.update_scene(self.data, camera="phone_oblique")
+            self.renderer.update_scene(data, camera="phone_oblique")
             frame = self.renderer.render().copy()
             if frame.shape[1] != self.width or frame.shape[0] != self.height:
                 frame = cv2.resize(frame, (self.width, self.height))
@@ -248,8 +326,8 @@ class HardwareSim(Node):
         for marker_id, marker in self.markers.items():
             body = self.body_of[marker_id]
             body_id = self.model.body(body).id
-            world_from_body = _transform(self.data.body(body_id).xmat.reshape(3, 3),
-                                         self.data.body(body_id).xpos)
+            world_from_body = _transform(data.body(body_id).xmat.reshape(3, 3),
+                                         data.body(body_id).xpos)
             world_from_marker = world_from_body @ np.asarray(marker["T_body_marker"], dtype=float)
             rotation = camera_from_world[:3, :3] @ world_from_marker[:3, :3]
             translation = camera_from_world[:3, :3] @ world_from_marker[:3, 3] + camera_from_world[:3, 3]

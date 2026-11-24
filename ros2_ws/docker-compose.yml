@@ -10,13 +10,13 @@ services:
     volumes:
       - /home/wyyyz/WS/finger-control:/ws
       - /dev:/dev
-      - ~/.ssh/authorized_keys:/root/.ssh/authorized_keys:ro
+      - ~/.ssh/authorized_keys:/seed/authorized_keys:ro
     environment:
       - ROS_DOMAIN_ID=42
       - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
       - DISPLAY=${DISPLAY}
       - QT_X11_NO_MITSHM=1
-      - MUJOCO_GL=egl
+      - MUJOCO_GL=osmesa
     command: ["/usr/local/bin/container-entrypoint.sh"]
 
   agent:

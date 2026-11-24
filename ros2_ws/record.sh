@@ -2,7 +2,7 @@
 # Record the bench topics into a bag (run inside the container).
 set -euo pipefail
 source /opt/ros/jazzy/setup.bash
-source /ws/install/setup.bash
+source /ws/ros2_ws/install/setup.bash
 NAME=${1:-run-$(date +%Y%m%d-%H%M%S)}
 OUT=/ws/ros2_ws/bags/$NAME
 mkdir -p /ws/ros2_ws/bags

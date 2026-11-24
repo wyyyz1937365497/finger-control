@@ -30,14 +30,14 @@ Simulated bench (no ESP32, no Jetson):
 
 ```bash
 sudo docker exec -it finger-ros bash -lc \
-  'source /ws/install/setup.bash && ros2 launch finger_bringup sim.launch.py view_mode:=image'
+  'source /ws/ros2_ws/install/setup.bash && ros2 launch finger_bringup sim.launch.py view_mode:=image'
 ```
 
 Real bench:
 
 ```bash
 sudo docker exec -it finger-ros bash -lc \
-  'source /ws/install/setup.bash && ros2 launch finger_bringup real.launch.py source:=usb device:=/dev/video0'
+  'source /ws/ros2_ws/install/setup.bash && ros2 launch finger_bringup real.launch.py source:=usb device:=/dev/video0'
 ```
 
 Record: `ros2 bag record -o /ws/bags/run1 /finger/joints /finger/tags /finger/sim/ground_truth`.

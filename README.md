@@ -12,7 +12,7 @@ cd ros2_ws
 sudo docker compose up -d ros
 sudo docker exec -it finger-ros bash -lc '/ws/ros2_ws/build.sh'
 sudo docker exec -it finger-ros bash -lc \
-  'source /ws/install/setup.bash && ros2 launch finger_bringup sim.launch.py'
+  'source /ws/ros2_ws/install/setup.bash && ros2 launch finger_bringup sim.launch.py'
 ```
 
 话题、节点与设计理由见 `ros2_ws/README.md` 和 `ros2_ws/SPEC.md`。串口固件与

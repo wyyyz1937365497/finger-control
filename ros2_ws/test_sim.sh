@@ -3,7 +3,7 @@
 # Prints topic rates, compares estimated joints with ground truth, records a bag.
 set -uo pipefail
 source /opt/ros/jazzy/setup.bash
-source /ws/install/setup.bash
+source /ws/ros2_ws/install/setup.bash
 
 OUT=${1:-/ws/ros2_ws/bags/smoke}
 rm -rf "$OUT"

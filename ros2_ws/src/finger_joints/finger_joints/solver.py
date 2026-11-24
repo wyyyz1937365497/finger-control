@@ -52,6 +52,10 @@ class JointSolver:
         else:
             self.K = np.asarray(camera_info.k, dtype=float).reshape(3, 3)
             self.distortion = np.asarray(camera_info.d, dtype=float)
+        # apriltag reports corners counter-clockwise as seen in the image;
+        # the CAD marker frame lists them clockwise. ``corner_order`` maps one
+        # onto the other (a reversed list, never a rotation).
+        self.corner_order = [int(i) for i in self.reference.get("corner_order", [0, 1, 2, 3])]
         self.zero = [np.asarray(r, dtype=float) for r in self.reference["zero_rotations"]]
         self.axes = {int(k): np.asarray(v, dtype=float) for k, v in self.reference["axes"].items()}
         self.tags = [int(t) for t in self.reference["tag_order"]]
@@ -62,7 +66,10 @@ class JointSolver:
             raise ValueError(f"missing marker(s) {sorted(missing)}")
         options = {}
         for i in self.ids:
-            found = [c for c in pnp_candidates(self.points[i], detections[i], self.K, self.distortion)
+            # IPPE_SQUARE needs the canonical TL,TR,BR,BL order; reorder the
+            # detections, never the object points.
+            pixels = np.asarray(detections[i], dtype=float)[self.corner_order]
+            found = [c for c in pnp_candidates(self.points[i], pixels, self.K, self.distortion)
                      if c[0] <= MAX_PX]
             if not found:
                 raise ValueError(f"unreliable PnP for ID{i}")

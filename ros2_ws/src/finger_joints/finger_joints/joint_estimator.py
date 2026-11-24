@@ -42,6 +42,7 @@ class JointEstimator(Node):
         self.declare_parameter("image_size", [960, 720])
         self.declare_parameter("publish_hz", 50.0)
         self.declare_parameter("auto_sign", True)
+        self.declare_parameter("use_imu", True)
         self.declare_parameter("sign", [1.0, 1.0, 1.0, 1.0])
 
         p = lambda name: self.get_parameter(name).value
@@ -58,13 +59,18 @@ class JointEstimator(Node):
         for channel in mount["channels"]:
             joint = int(str(channel["joint"])[1:])
             rotation = np.asarray(channel["R_body_sensor"], dtype=float)
-            projection = np.zeros((4, 3))
-            projection[channel["channel"]] = rotation.T @ axes[joint]
+            # One hinge reads one gyro: the projection is a 3-vector in that
+            # sensor's frame, not a 4-channel mixing matrix.
+            projection = rotation.T @ axes[joint]
             projections[joint] = projection
             self.channel_of[joint] = channel["channel"]
         self.filters = {j: HingeFilter(projections[j]) for j in range(1, 5)}
         self.joint_channel = {j: self.channel_of[j] for j in range(1, 5)}
 
+        # Absolute body rates are not hinge rates: a distal link carries its
+        # parents' motion too. The parent link's IMU subtracts that, leaving
+        # only this joint's rotation (J1 has no parent IMU; the base is fixed).
+        self.latest_gyro = {}
         self.correlation = np.zeros(4)
         self.samples = np.zeros(4, dtype=int)
         self.sign_known = np.zeros(4, dtype=bool)
@@ -75,10 +81,12 @@ class JointEstimator(Node):
                                  qos_profile_sensor_data)
         self.create_subscription(CameraInfo, "/finger/camera/camera_info", self.on_camera_info,
                                  qos_profile_sensor_data)
-        for j in range(1, 5):
-            self.create_subscription(Imu, f"/finger/imu/link{j}",
-                                     lambda msg, joint=j: self.on_imu(msg, joint),
-                                     qos_profile_sensor_data)
+        self.use_imu = bool(p("use_imu"))
+        if self.use_imu:
+            for j in range(1, 5):
+                self.create_subscription(Imu, f"/finger/imu/link{j}",
+                                         lambda msg, joint=j: self.on_imu(msg, joint),
+                                         qos_profile_sensor_data)
         self.publisher = self.create_publisher(JointState, "/finger/joints", 10)
         self.create_timer(1. / float(p("publish_hz")), self.publish)
         self.get_logger().info(
@@ -104,7 +112,12 @@ class JointEstimator(Node):
                          msg.angular_velocity.z])
         accel = np.array([msg.linear_acceleration.x, msg.linear_acceleration.y,
                           msg.linear_acceleration.z])
-        self.filters[joint].propagate(stamp, gyro, accel)
+        parent = self.latest_gyro.get(joint - 1)
+        relative = gyro
+        if parent is not None and abs(stamp - parent[0]) < 0.03:
+            relative = gyro - parent[1]
+        self.latest_gyro[joint] = (stamp, gyro)
+        self.filters[joint].propagate(stamp, relative, accel)
 
     def on_tags(self, msg: AprilTagDetectionArray):
         # apriltag_ros publishes ``float64[8] corners`` copied straight from the
@@ -124,6 +137,9 @@ class JointEstimator(Node):
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         if stamp <= 0.:
             stamp = self.now()
+        # The mirrored PnP branch is more than 60 deg away and the solver
+        # already rejects it; feeding the previous angle back in let one bad
+        # frame lock the estimator onto the wrong branch.
         try:
             angles, _ = self.solver.observe(detections)
         except ValueError as error:
@@ -154,7 +170,7 @@ class JointEstimator(Node):
         now = self.now()
         positions = []
         for index, j in enumerate(range(1, 5)):
-            value = self.filters[j].angle_deg(now)
+            value = self.filters[j].angle_deg(now) if self.use_imu else None
             if value is None:
                 value = self.last_optical[index]
             positions.append(math.nan if value is None else

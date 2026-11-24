@@ -4,7 +4,7 @@
 
 | device | address | notes |
 |---|---|---|
-| host (ROS container) | LAN IP of the workstation | micro-ROS agent listens on UDP 8888 |
+| host (ROS container) | workstation LAN IP on the dedicated router | micro-ROS agent listens on UDP 8888; find it with `ip -4 addr show` (this machine currently sits behind carrier NAT on 100.78.x.x, so use the gigabit router's address) |
 | ESP32-S3 | DHCP from the same router | set SSID/password/agent IP in `firmware/microros_esp32s3/include/config.h` |
 | Jetson Nano | `192.168.50.134` (current) | only streams video; it cannot host Jazzy (Ubuntu 18.04) |
 

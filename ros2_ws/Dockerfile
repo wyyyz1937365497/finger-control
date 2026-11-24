@@ -5,10 +5,17 @@ FROM ros:jazzy
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# USTC mirrors: Ubuntu deb822 sources and the ROS 2 apt repository.
-RUN sed -i 's@//archive.ubuntu.com@//mirrors.ustc.edu.cn@g; s@//security.ubuntu.com@//mirrors.ustc.edu.cn@g' \
-        /etc/apt/sources.list.d/ubuntu.sources \
- && sed -i 's@//packages.ros.org@//mirrors.ustc.edu.cn@g' /etc/apt/sources.list.d/ros2.list
+# USTC mirrors. The ROS image ships ros2.sources (deb822) with an inline key
+# and a deb-src entry; USTC does not mirror the ROS source packages.
+RUN set -e; \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
+        [ -f "$f" ] || continue; \
+        sed -i -e 's@//archive.ubuntu.com@//mirrors.ustc.edu.cn@g' \
+               -e 's@//security.ubuntu.com@//mirrors.ustc.edu.cn@g' \
+               -e 's@//packages.ros.org@//mirrors.ustc.edu.cn@g' \
+               -e 's@^Types: deb deb-src$@Types: deb@' \
+               -e '/^[[:space:]]*deb-src/d' "$f"; \
+    done
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-jazzy-apriltag-ros \
@@ -41,7 +48,7 @@ RUN pip install --break-system-packages --no-cache-dir \
 
 SHELL ["/bin/bash", "-c"]
 RUN echo "source /opt/ros/jazzy/setup.bash" >> /root/.bashrc \
- && echo "source /ws/install/setup.bash 2>/dev/null || true" >> /root/.bashrc
+ && echo "source /ws/ros2_ws/install/setup.bash 2>/dev/null || true" >> /root/.bashrc
 
 RUN mkdir -p /run/sshd && \
     sed -i 's/#PermitRootLogin.*/PermitRootLogin prohibit-password/; s/#PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
@@ -49,8 +56,9 @@ RUN mkdir -p /run/sshd && \
 COPY entrypoint.sh /usr/local/bin/container-entrypoint.sh
 RUN chmod +x /usr/local/bin/container-entrypoint.sh
 
-ENV MUJOCO_GL=egl
-ENV PYOPENGL_PLATFORM=egl
+ENV MUJOCO_GL=osmesa
+ENV PYOPENGL_PLATFORM=osmesa
+RUN printf 'MUJOCO_GL=osmesa\nPYOPENGL_PLATFORM=osmesa\n' >> /etc/environment
 
 WORKDIR /ws
 CMD ["/usr/local/bin/container-entrypoint.sh"]

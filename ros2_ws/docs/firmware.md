@@ -25,10 +25,10 @@ microros/micro-ros-agent:jazzy udp4 --port 8888 -v4
 `firmware/microros_esp32s3/include/config.h`:
 
 ```c
-#define WIFI_SSID     "your-router-ssid"
-#define WIFI_PASSWORD "your-password"
-#define AGENT_IP      "192.168.1.10"   // host LAN address
-#define AGENT_PORT    8888
+constexpr char WIFI_SSID[]     = "your-router-ssid";
+constexpr char WIFI_PASSWORD[] = "your-password";
+constexpr char AGENT_IP[]      = "192.168.1.10";   // host LAN address
+constexpr uint16_t AGENT_PORT  = 8888;
 ```
 
 Find the host address with `ip -4 addr show | grep inet` on the interface
