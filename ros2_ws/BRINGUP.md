@@ -12,7 +12,19 @@
 uses the workstation's LAN address directly, so the ESP32 dials
 `<workstation-lan-ip>:8888`.
 
-## 2. Firmware
+## 2. micro-ROS agent
+
+```bash
+./agent.sh start     # microros/micro-ros-agent:jazzy udp4 --port 8888, host network
+./agent.sh status
+./agent.sh stop
+```
+
+The agent listens on the workstation's LAN address; the ESP32 must dial that
+same address (see `AGENT_IP` in the firmware config). Both sides must agree on
+`ROS_DOMAIN_ID=42`.
+
+## 3. Firmware
 
 ```bash
 # build (remote toolchain, per repo README §5.2)
@@ -25,7 +37,7 @@ The firmware is disarmed after boot; nothing moves until `/finger/arm` is
 called. Commands arrive on `/finger/motors/cmd_array` (four radians), the
 watchdog stops the motors 500 ms after the last command.
 
-## 3. Camera
+## 4. Camera
 
 USB camera:
 
@@ -40,7 +52,7 @@ ssh -f -N -L 8081:127.0.0.1:8081 wyyyz@192.168.50.134
 ros2 launch finger_bringup real.launch.py source:=jetson-tcp device:=127.0.0.1:8081
 ```
 
-## 4. What to expect
+## 5. What to expect
 
 `/finger/joints` is published at 50 Hz, `/finger/tags` at the camera rate.
 `joint_view` renders the estimate; `joint_accuracy` only reports when the
