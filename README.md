@@ -2,6 +2,22 @@
 
 单指四电机控制固件（ESP32-S3 + 2×TB6612），外加四自由度仿真、装配校准、电机接线辨识和相机采集工具。
 
+## 0. ROS 2 迁移（进行中）
+
+`ros2_ws/` 是新的主机侧栈：ROS 2 Jazzy 容器、`apriltag_ros` 检测、逐关节估计、
+两个 MuJoCo 节点（实物仿真器 / 实验展示）以及 micro-ROS 固件工程。
+
+```bash
+cd ros2_ws
+sudo docker compose up -d ros
+sudo docker exec -it finger-ros bash -lc '/ws/ros2_ws/build.sh'
+sudo docker exec -it finger-ros bash -lc \
+  'source /ws/install/setup.bash && ros2 launch finger_bringup sim.launch.py'
+```
+
+话题、节点与设计理由见 `ros2_ws/README.md` 和 `ros2_ws/SPEC.md`。串口固件与
+`simulation/` 下的离线工具保持可用；两者不共享进程。
+
 ## 1. 快速事实
 
 | 项目 | 值 |

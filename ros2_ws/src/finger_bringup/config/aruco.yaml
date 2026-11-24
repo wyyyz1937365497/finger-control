@@ -1,0 +1,7 @@
+aruco_detector:
+  ros__parameters:
+    dictionary: DICT_4X4_50
+    max_ids: 8
+    min_area_px: 40.0
+    refine_subpix: true
+    publish_debug: true

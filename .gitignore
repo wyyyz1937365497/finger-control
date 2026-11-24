@@ -19,3 +19,10 @@ artifacts/
 .vscode/c_cpp_properties.json
 .pixi/
 simulation/results/
+build/
+install/
+log/
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+ros2_ws/bags/

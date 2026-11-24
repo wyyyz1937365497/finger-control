@@ -1,0 +1,16 @@
+apriltag:
+  ros__parameters:
+    image_transport: raw
+    family: 36h11
+    size: 0.014
+    max_hamming: 0
+    detector:
+      threads: 2
+      decimate: 1.0
+      blur: 0.0
+      refine: true
+    tag:
+      ids: [0, 1, 2, 3, 4]
+      frames: [tag0, tag1, tag2, tag3, tag4]
+      # ID0 is the 30 mm calibration board, the link tags are 14 mm.
+      sizes: [0.03, 0.014, 0.014, 0.014, 0.014]

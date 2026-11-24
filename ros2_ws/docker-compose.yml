@@ -1,0 +1,29 @@
+services:
+  ros:
+    build: .
+    image: finger-ros:jazzy
+    container_name: finger-ros
+    network_mode: host
+    ipc: host
+    stdin_open: true
+    tty: true
+    volumes:
+      - /home/wyyyz/WS/finger-control:/ws
+      - /dev:/dev
+      - ~/.ssh/authorized_keys:/root/.ssh/authorized_keys:ro
+    environment:
+      - ROS_DOMAIN_ID=42
+      - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+      - DISPLAY=${DISPLAY}
+      - QT_X11_NO_MITSHM=1
+      - MUJOCO_GL=egl
+    command: ["/usr/local/bin/container-entrypoint.sh"]
+
+  agent:
+    image: microros/micro-ros-agent:jazzy
+    container_name: finger-agent
+    network_mode: host
+    environment:
+      - ROS_DOMAIN_ID=42
+    command: udp4 --port 8888 -v4
+    restart: unless-stopped
