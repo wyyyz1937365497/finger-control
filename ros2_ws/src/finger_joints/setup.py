@@ -19,6 +19,7 @@ setup(
     entry_points={
         "console_scripts": [
             "joint_estimator = finger_joints.joint_estimator:main",
+            "j4_experiment = finger_joints.j4_experiment:main",
         ],
     },
 )

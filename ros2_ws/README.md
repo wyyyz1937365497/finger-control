@@ -20,6 +20,49 @@ ros2_ws/
 
 ## Bring up
 
+- `relative` is an opt-in baseline: it measures signed hinge angles from
+  optical rotations between adjacent tags, with no CAD solver or IMU
+## Single-joint J4 IMU–AprilTag fusion
+
+`j4_experiment` is independent of the CAD and optical-only estimators. It
+publishes `/finger/j4/estimate` (`JointState`, J4 only) and
+`/finger/j4/diagnostics` (visual angle and noise, gyro-only integral, gyro
+bias, innovation, covariance, and update status). Joint angles are radians;
+positive J4 follows the calibrated positive motor command. The fixed-upstream
+fixture is required: link3 IMU motion invalidates the estimate rather than
+subtracting unmatched sensor coordinate axes.
+
+The filter predicts angle and gyro bias from timestamped link4 rates. The
+adjacent ID3/ID4 poses give an absolute twist relative to an archived,
+operator-confirmed mechanical zero. Reprojection error, marker pixel size,
+branch disagreement and off-axis rotation affect validity or noise.
+The default ±5° visual interval prevents a repeated unresolved reading
+from cancelling small gyro motion. Outside it, visual innovations correct
+angle and bias. Large disagreements need three consistent frames and
+correction is limited to 2° per frame. During visual dropout the estimate
+continues with rising uncertainty; motors require fresh vision. Gravity is
+reported as an end-of-run cross-check, not fused or used for control.
+
+Run in the ROS container with the live camera and micro-ROS agent connected:
+
+```bash
+ref=/ws/simulation/results/physical-motion/ros-apriltag-zero-20261129-150210
+ROS_DOMAIN_ID=42 RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
+ros2 run finger_joints j4_experiment \
+  --zero "$ref/zero-reference.json" \
+  --trial "$ref/direct-trials/j4-1.json" \
+  --trial "$ref/direct-trials/j4--1.json" \
+  --trial "$ref/direct-trials/big-j4-1.json"
+```
+
+The command is read-only unless `--execute-zero` is added. That opt-in mode
+commands short J4-only pulses from the host using the existing firmware
+interface. Each pulse ends with acknowledged STOP/disarm before checking
+fresh IMU and vision; firmware model position is not angle feedback. The
+software return criterion is not an independent certification of mechanical
+zero. Absolute error inside the visual resolution interval is not observable
+from these two inputs alone.
+
 ```bash
 cd ros2_ws
 sudo docker compose up -d ros            # first time builds the image
