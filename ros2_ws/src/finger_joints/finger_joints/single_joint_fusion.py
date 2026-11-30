@@ -1,4 +1,4 @@
-"""J4-only error-state EKF for the fixed-upstream bench experiment."""
+"""Single-axis error-state EKF for a fixed-upstream bench experiment."""
 from math import atan2, isfinite, pi, radians, sqrt
 
 import cv2
@@ -120,25 +120,30 @@ class HingeEKF:
 
 
 class Calibration:
-    """Mechanical zero, motor-positive gyro axis, and ID3/ID4 optical twist."""
+    """Mechanical zero and signed gyro/AprilTag axes for the selected hinge."""
 
-    def __init__(self, zero, trials):
+    def __init__(self, zero, trials, joint=4):
         if zero.get("reference") != "operator_confirmed_mechanical_zero":
-            raise ValueError("J4 needs an operator-confirmed mechanical zero")
+            raise ValueError("an operator-confirmed mechanical zero is required")
         self.camera = zero["camera"]
         self.k = np.array(self.camera["p"], dtype=float).reshape(3, 4)[:, :3].copy()
-        self.bias3, self.bias4 = [vector(zero["imu"][f"link{i}"]["gyro_bias_sensor_rad_s"])
-                                  for i in (3, 4)]
-        g3, g4 = [vector(zero["imu"][f"link{i}"]["gravity_sensor_m_s2"]) for i in (3, 4)]
-        self.g3, self.g4_norm = unit(g3), float(np.linalg.norm(g4))
+        if joint not in (3, 4):
+            raise ValueError("only J3 and J4 have validated flexion-axis calibration data")
+        self.joint = joint
+        self.ids = (joint - 1, joint)
+        self.parent_bias, self.child_bias = [
+            vector(zero["imu"][f"link{i}"]["gyro_bias_sensor_rad_s"]) for i in self.ids]
+        gp, gc = [vector(zero["imu"][f"link{i}"]["gravity_sensor_m_s2"]) for i in self.ids]
+        self.parent_gravity = unit(gp)
+        self.gravity_norm = float(np.linalg.norm(gc))
         signed_axes = {}
         for trial in trials:
             sign = trial["command_sign"]
-            if (trial["joint"] != 4 or sign not in (-1, 1) or not trial["stop_ack"]
+            if (trial["joint"] != joint or sign not in (-1, 1) or not trial["stop_ack"]
                     or trial["modeled_delta_rad"] * sign < .05):
                 continue
             start, stop = trial["switch_ns"], trial["stop_ns"]
-            samples = [row for row in trial["imu"]["link4"]
+            samples = [row for row in trial["imu"][f"link{joint}"]
                        if start - 650_000_000 < row["stamp_ns"] < stop + 450_000_000]
             pre = [vector(row["gyro_rad_s"]) for row in samples if row["stamp_ns"] < start - 120_000_000]
             motion = sorted((row["stamp_ns"], vector(row["gyro_rad_s"])) for row in samples
@@ -153,18 +158,22 @@ class Calibration:
             if np.linalg.norm(delta) >= radians(1):
                 signed_axes.setdefault(sign, []).append(sign * unit(delta))
         if set(signed_axes) != {-1, 1}:
-            raise ValueError("need back-and-forth J4 gyro pulses with confirmed STOP")
+            raise ValueError(f"need back-and-forth J{joint} gyro pulses with confirmed STOP")
         forward, reverse = [unit(np.mean(signed_axes[sign], axis=0)) for sign in (1, -1)]
         if forward @ reverse < .92:
-            raise ValueError("J4 gyro axis disagrees between motor directions")
+            raise ValueError(f"J{joint} gyro axis disagrees between motor directions")
         self.axis = unit(forward + reverse)
-        transverse = self.project(unit(g4))
+        transverse = self.project(unit(gc))
         if np.linalg.norm(transverse) < .5:
-            raise ValueError("J4 axis too close to gravity to anchor the angle")
-        self.g4_plane = unit(transverse)
-        tags = [zero["tags"][str(i)] for i in (3, 4)]
-        r3, r4 = [np.array(tag["T_id0_from_tag"], dtype=float)[:3, :3] for tag in tags]
-        self.relative_zero = r3.T @ r4
+            raise ValueError(f"J{joint} gravity cross-check is unobservable")
+        self.gravity_plane = unit(transverse)
+        tags = [zero["tags"][str(i)] for i in self.ids]
+        rp, rc = [np.array(tag["T_id0_from_tag"], dtype=float)[:3, :3] for tag in tags]
+        self.relative_zero = rp.T @ rc
+        # J3 and J4 are parallel flexion axes. Transport the experimentally
+        # established J4 forward axis from zero ID3 into the active parent tag.
+        forward_axis = np.array([0., 0., -1.])
+        self.optical_axis = self.relative_zero @ forward_axis if joint == 3 else forward_axis
         quad = np.array([[-1., 1., 0.], [1., 1., 0.], [1., -1., 0.], [-1., -1., 0.]])
         self.objects = [quad * float(tag["black_side_m"]) / 2 for tag in tags]
 
@@ -173,14 +182,15 @@ class Calibration:
 
     def inclination(self, accel):
         norm = np.linalg.norm(accel)
-        if not .88 * self.g4_norm < norm < 1.12 * self.g4_norm:
+        if not .88 * self.gravity_norm < norm < 1.12 * self.gravity_norm:
             return None
         transverse = self.project(accel / norm)
         if np.linalg.norm(transverse) < .5:
             return None
         # Gravity is expressed in a rotating sensor frame: opposite to the
         # gyro-positive physical rotation, after projection on the hinge plane.
-        return -atan2(self.axis @ np.cross(self.g4_plane, transverse), self.g4_plane @ transverse)
+        return -atan2(self.axis @ np.cross(self.gravity_plane, transverse),
+                      self.gravity_plane @ transverse)
 
     def _poses(self, points, corners):
         q = np.asarray(corners, dtype=float)
@@ -196,22 +206,25 @@ class Calibration:
                 if isfinite(e) and e <= 1. and t[2, 0] > 0.]
 
     def optical(self, corners):
-        """Twist about -ID3 Z, measured on the large-angle bench pose.
+        """Twist about the calibrated forward axis in the parent tag frame.
 
         The planar branches are resolved by reprojection and deviation from
         the measured hinge. A frame that implies different twists for two
         plausible branches is not an absolute anchor.
         """
-        if not {3, 4} <= corners.keys():
+        if not all(i in corners for i in self.ids):
             return None
-        parent, child = [self._poses(obj, corners[i]) for i, obj in zip((3, 4), self.objects)]
+        parent, child = [self._poses(obj, corners[i]) for i, obj in zip(self.ids, self.objects)]
+        a = self.optical_axis
         candidates = []
         for r3, e3 in parent:
             for r4, e4 in child:
                 r = r3.T @ r4 @ self.relative_zero.T
-                tilt = float(np.arccos(np.clip(r[2, 2], -1., 1.)))
+                axial = a @ r @ a
+                tilt = float(np.arccos(np.clip(axial, -1., 1.)))
                 if tilt <= radians(26):
-                    angle = atan2(r[0, 1] - r[1, 0], r[0, 0] + r[1, 1])
+                    skew = (r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1])
+                    angle = atan2(a @ skew, np.trace(r) - axial)
                     candidates.append((e3 + e4 + tilt, angle, tilt, max(e3, e4)))
         if not candidates:
             return None
@@ -220,5 +233,5 @@ class Calibration:
         spread = max(abs(wrap(a - angle)) for s, a, _, _ in candidates if s <= score + .20)
         if spread > radians(10):
             return None
-        size = min(sqrt(abs(cv2.contourArea(np.asarray(corners[i], dtype=np.float32)))) for i in (3, 4))
+        size = min(sqrt(abs(cv2.contourArea(np.asarray(corners[i], dtype=np.float32)))) for i in self.ids)
         return angle, radians(1.5) + (1 + reprojection) / size + spread / 2 + tilt / 6

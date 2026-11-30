@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from finger_joints.j4_fusion import HingeEKF
+from finger_joints.single_joint_fusion import HingeEKF
 
 
 class FusionTest(unittest.TestCase):
