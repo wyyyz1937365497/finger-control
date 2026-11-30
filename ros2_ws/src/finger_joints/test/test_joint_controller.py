@@ -58,12 +58,18 @@ class JointControllerTest(unittest.TestCase):
         self.addCleanup(self.probe.destroy_node)
 
     def controller(self, joint, travel):
-        cal = SimpleNamespace(joint=joint, ids=(joint - 1, joint),
+        cal = SimpleNamespace(joint=joint, imu_links=tuple(range(max(1, joint - 1), joint + 1)),
                               axis=np.array([0., 1., 0.]), child_bias=np.zeros(3))
         node = JointController(cal, travel)
         self.addCleanup(node.destroy_node)
         self.addCleanup(node.release_motors)
         return node
+
+    def test_j1_fixed_base_needs_no_nonexistent_imu(self):
+        j1 = self.controller(1, (0., radians(94)))
+        self.assertTrue(j1.parent_ok(time.time_ns()))
+        self.assertEqual(j1.count_subscribers('/finger/imu/link0'), 0)
+        self.assertEqual(j1.count_subscribers('/finger/imu/link1'), 1)
 
     def test_motor_lease_is_shared_across_joint_nodes(self):
         j3 = self.controller(3, (0., radians(98)))

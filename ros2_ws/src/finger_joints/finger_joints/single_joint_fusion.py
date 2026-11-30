@@ -127,14 +127,21 @@ class Calibration:
             raise ValueError("an operator-confirmed mechanical zero is required")
         self.camera = zero["camera"]
         self.k = np.array(self.camera["p"], dtype=float).reshape(3, 4)[:, :3].copy()
-        if joint not in (3, 4):
-            raise ValueError("only J3 and J4 have validated flexion-axis calibration data")
+        if joint not in (1, 3, 4):
+            raise ValueError("only J1, J3 and J4 have validated flexion-axis calibration data")
         self.joint = joint
         self.ids = (joint - 1, joint)
-        self.parent_bias, self.child_bias = [
-            vector(zero["imu"][f"link{i}"]["gyro_bias_sensor_rad_s"]) for i in self.ids]
-        gp, gc = [vector(zero["imu"][f"link{i}"]["gravity_sensor_m_s2"]) for i in self.ids]
-        self.parent_gravity = unit(gp)
+        self.imu_links = (joint,) if joint == 1 else self.ids
+        # Archived signed pulses and the operator's forward pose establish
+        # M4 negative polarity as J1 forward. The other hinges are positive.
+        self.forward_motor_sign = -1 if joint == 1 else 1
+        child = zero["imu"][f"link{joint}"]
+        self.child_bias = vector(child["gyro_bias_sensor_rad_s"])
+        gc = vector(child["gravity_sensor_m_s2"])
+        if joint != 1:
+            parent = zero["imu"][f"link{joint - 1}"]
+            self.parent_bias = vector(parent["gyro_bias_sensor_rad_s"])
+            self.parent_gravity = unit(vector(parent["gravity_sensor_m_s2"]))
         self.gravity_norm = float(np.linalg.norm(gc))
         signed_axes = {}
         for trial in trials:
@@ -162,7 +169,7 @@ class Calibration:
         forward, reverse = [unit(np.mean(signed_axes[sign], axis=0)) for sign in (1, -1)]
         if forward @ reverse < .92:
             raise ValueError(f"J{joint} gyro axis disagrees between motor directions")
-        self.axis = unit(forward + reverse)
+        self.axis = self.forward_motor_sign * unit(forward + reverse)
         transverse = self.project(unit(gc))
         if np.linalg.norm(transverse) < .5:
             raise ValueError(f"J{joint} gravity cross-check is unobservable")
@@ -170,10 +177,13 @@ class Calibration:
         tags = [zero["tags"][str(i)] for i in self.ids]
         rp, rc = [np.array(tag["T_id0_from_tag"], dtype=float)[:3, :3] for tag in tags]
         self.relative_zero = rp.T @ rc
-        # J3 and J4 are parallel flexion axes. Transport the experimentally
-        # established J4 forward axis from zero ID3 into the active parent tag.
-        forward_axis = np.array([0., 0., -1.])
-        self.optical_axis = self.relative_zero @ forward_axis if joint == 3 else forward_axis
+        # Fixed marker geometry measured on the bench. J1 turns about -X
+        # in the base tag, while J3/J4 share -Z in the zero ID3 frame.
+        if joint == 1:
+            self.optical_axis = np.array([-1., 0., 0.])
+        else:
+            forward_axis = np.array([0., 0., -1.])
+            self.optical_axis = self.relative_zero @ forward_axis if joint == 3 else forward_axis
         quad = np.array([[-1., 1., 0.], [1., 1., 0.], [1., -1., 0.], [-1., -1., 0.]])
         self.objects = [quad * float(tag["black_side_m"]) / 2 for tag in tags]
 
@@ -187,8 +197,7 @@ class Calibration:
         transverse = self.project(accel / norm)
         if np.linalg.norm(transverse) < .5:
             return None
-        # Gravity is expressed in a rotating sensor frame: opposite to the
-        # gyro-positive physical rotation, after projection on the hinge plane.
+        # Gravity in the rotating sensor frame turns opposite to the joint.
         return -atan2(self.axis @ np.cross(self.gravity_plane, transverse),
                       self.gravity_plane @ transverse)
 

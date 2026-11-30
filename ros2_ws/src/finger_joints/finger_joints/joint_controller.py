@@ -122,7 +122,7 @@ class JointController(Node):
         self.create_subscription(Float64, topic + "/target_deg", self.on_target, 10)
         self.arm = self.command = self.stop_service = None
         self.needs_stop = False
-        for i in self.cal.ids:
+        for i in self.cal.imu_links:
             self.create_subscription(Imu, f"/finger/imu/link{i}",
                                      lambda msg, i=i: self.on_imu(i, msg), qos_profile_sensor_data)
         self.create_subscription(CameraInfo, "/finger/camera/camera_info", self.on_info,
@@ -319,7 +319,8 @@ class JointController(Node):
         self.diagnostics.publish(msg)
 
     def parent_ok(self, stamp):
-        return self.parent is not None and self.parent[1] and 0 <= stamp - self.parent[0] <= .08 * NS
+        return (self.joint == 1 or self.parent is not None and self.parent[1]
+                and 0 <= stamp - self.parent[0] <= .08 * NS)
 
     def spin(self, seconds, predicate=lambda: False):
         end = time.monotonic() + seconds
@@ -425,9 +426,10 @@ class JointController(Node):
 
     def live_angle(self, now):
         ekf = self.ekf
-        if (not ekf.fresh(now - LAG) or self.parent_live is None
-                or not -.05 * NS <= now - self.parent_live[0] <= .14 * NS
-                or not self.parent_live[1]):
+        if not ekf.fresh(now - LAG):
+            return None
+        if (self.joint != 1 and (self.parent_live is None or not self.parent_live[1]
+                                 or not -.05 * NS <= now - self.parent_live[0] <= .14 * NS)):
             return None
         return extrapolate(ekf.angle, ekf.bias, ekf.cursor, ekf.rate, self.gyro_tail, now)
 
@@ -497,7 +499,7 @@ class JointController(Node):
                 if reached:
                     break
                 if lookahead:
-                    last_command = model[j] + direction * lookahead
+                    last_command = model[j] + self.cal.forward_motor_sign * direction * lookahead
                 if last_command is not None:
                     # During the grace interval keep the same finite target,
                     # not a moving target advanced from every motor sample.
@@ -590,7 +592,7 @@ class JointController(Node):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--zero", type=Path, required=True, help="archived zero-reference.json")
-    p.add_argument("--joint", type=int, choices=(3, 4), default=4)
+    p.add_argument("--joint", type=int, choices=(1, 3, 4), default=4)
     p.add_argument("--trial", type=Path, action="append", required=True, help="signed pulse record; repeat")
     p.add_argument("--verified-travel-deg", type=float, nargs=2, metavar=("LOW", "HIGH"),
                    help="independently checked free travel; omitted means read-only")
