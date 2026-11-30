@@ -592,7 +592,7 @@ class JointController(Node):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--zero", type=Path, required=True, help="archived zero-reference.json")
-    p.add_argument("--joint", type=int, choices=(1, 3, 4), default=4)
+    p.add_argument("--joint", type=int, choices=(1, 2, 3, 4), default=4)
     p.add_argument("--trial", type=Path, action="append", required=True, help="signed pulse record; repeat")
     p.add_argument("--verified-travel-deg", type=float, nargs=2, metavar=("LOW", "HIGH"),
                    help="independently checked free travel; omitted means read-only")

@@ -123,25 +123,33 @@ class Calibration:
     """Mechanical zero and signed gyro/AprilTag axes for the selected hinge."""
 
     def __init__(self, zero, trials, joint=4):
-        if zero.get("reference") != "operator_confirmed_mechanical_zero":
+        if joint not in (1, 2, 3, 4):
+            raise ValueError("joint must be J1, J2, J3 or J4")
+        if joint == 2:
+            if zero.get("reference") != "operator_indicated_stationary_j2_zero":
+                raise ValueError("J2 needs an operator-indicated stationary j2-zero capture")
+        elif zero.get("reference") != "operator_confirmed_mechanical_zero":
             raise ValueError("an operator-confirmed mechanical zero is required")
         self.camera = zero["camera"]
         self.k = np.array(self.camera["p"], dtype=float).reshape(3, 4)[:, :3].copy()
-        if joint not in (1, 3, 4):
-            raise ValueError("only J1, J3 and J4 have validated flexion-axis calibration data")
         self.joint = joint
         self.ids = (joint - 1, joint)
         self.imu_links = (joint,) if joint == 1 else self.ids
-        # Archived signed pulses and the operator's forward pose establish
-        # M4 negative polarity as J1 forward. The other hinges are positive.
-        self.forward_motor_sign = -1 if joint == 1 else 1
-        child = zero["imu"][f"link{joint}"]
-        self.child_bias = vector(child["gyro_bias_sensor_rad_s"])
-        gc = vector(child["gravity_sensor_m_s2"])
+        # Operator forward poses and archived gravity/pulses establish the
+        # polarity: M4 (J1) and M1 (J2) are negative forward, M3/M2 positive.
+        self.forward_motor_sign = -1 if joint in (1, 2) else 1
+        imu = zero["imu"]
+        if joint == 2:
+            bias = {i: vector(imu[f"link{i}"]["gyro_bias_rad_s"]) for i in self.ids}
+            gravity = {i: vector(imu[f"link{i}"]["gravity_m_s2"]) for i in self.ids}
+        else:
+            bias = {i: vector(imu[f"link{i}"]["gyro_bias_sensor_rad_s"]) for i in self.ids}
+            gravity = {i: vector(imu[f"link{i}"]["gravity_sensor_m_s2"]) for i in self.ids}
+        self.child_bias = bias[joint]
+        gc = gravity[joint]
         if joint != 1:
-            parent = zero["imu"][f"link{joint - 1}"]
-            self.parent_bias = vector(parent["gyro_bias_sensor_rad_s"])
-            self.parent_gravity = unit(vector(parent["gravity_sensor_m_s2"]))
+            self.parent_bias = bias[joint - 1]
+            self.parent_gravity = unit(gravity[joint - 1])
         self.gravity_norm = float(np.linalg.norm(gc))
         signed_axes = {}
         for trial in trials:
@@ -174,18 +182,29 @@ class Calibration:
         if np.linalg.norm(transverse) < .5:
             raise ValueError(f"J{joint} gravity cross-check is unobservable")
         self.gravity_plane = unit(transverse)
-        tags = [zero["tags"][str(i)] for i in self.ids]
-        rp, rc = [np.array(tag["T_id0_from_tag"], dtype=float)[:3, :3] for tag in tags]
-        self.relative_zero = rp.T @ rc
-        # Fixed marker geometry measured on the bench. J1 turns about -X
-        # in the base tag, while J3/J4 share -Z in the zero ID3 frame.
-        if joint == 1:
+        if joint == 2:
+            vision = zero["vision"]
+            sizes = {i: float(vision["black_side_m"][str(i)]) for i in self.ids}
+            self.relative_zero = np.asarray(
+                vision["pose_hypotheses_by_reprojection"][0]["T_ID1_from_ID2"],
+                dtype=float)[:3, :3]
+        else:
+            tags = [zero["tags"][str(i)] for i in self.ids]
+            sizes = {i: float(tag["black_side_m"]) for i, tag in zip(self.ids, tags)}
+            rp, rc = [np.array(tag["T_id0_from_tag"], dtype=float)[:3, :3] for tag in tags]
+            self.relative_zero = rp.T @ rc
+        # Fixed marker geometry measured on the bench. J1 and J2 turn about
+        # -X in the parent tag; J3/J4 share -Z in the zero ID3 frame.
+        if joint in (1, 2):
             self.optical_axis = np.array([-1., 0., 0.])
         else:
             forward_axis = np.array([0., 0., -1.])
             self.optical_axis = self.relative_zero @ forward_axis if joint == 3 else forward_axis
+        # J2's relative tilt reaches about 32 degrees at its verified forward
+        # limit, so its twist gate is wider; the other hinges stay at 26.
+        self.tilt_limit = radians(40) if joint == 2 else radians(26)
         quad = np.array([[-1., 1., 0.], [1., 1., 0.], [1., -1., 0.], [-1., -1., 0.]])
-        self.objects = [quad * float(tag["black_side_m"]) / 2 for tag in tags]
+        self.objects = [quad * sizes[i] / 2 for i in self.ids]
 
     def project(self, g):
         return g - self.axis * (self.axis @ g)
