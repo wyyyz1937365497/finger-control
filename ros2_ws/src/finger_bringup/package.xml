@@ -2,12 +2,17 @@
 <package format="3">
   <name>finger_bringup</name>
   <version>0.1.0</version>
-  <description>Launch files, apriltag config and joint reference for the finger.</description>
+  <description>Launch files and AprilTag 36h11 config for the finger stack.</description>
   <maintainer email="dev@example.com">finger</maintainer>
   <license>MIT</license>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>apriltag_ros</exec_depend>
   <exec_depend>finger_joints</exec_depend>
   <exec_depend>finger_vision</exec_depend>
   <exec_depend>finger_sim</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-fingerctl — finger-control 工作流工具（远程编译 / 远程测试 / 拉取产物 / 本地烧录 / 安全串口）
+fingerctl — finger-control 工作流工具（远程编译 / 拉取产物 / 本地烧录 / 串口监视）
+
+默认工程是唯一部署固件 firmware/microros_esp32s3；--project 仍可显式选择
+仓库内的其他 PlatformIO 工程。
 
 设计约定（与项目安全规则一致）：
-  * 本脚本永不发送 ARM/MOVE；probe 只发送 HELP / STATUS / STOP。
+  * 本脚本不发送任何运动指令；烧录后由 ROS 侧控制。
   * 本地烧录必须显式 --port，且必须显式 --motor-power-off 确认电机电源已断开。
   * 远程同步只做增量覆盖（rsync -a，绝不使用 --delete），目标固定在
     远程独立子目录，不触碰远程原有 STM32 工程。
+  * include/network_config.local.h 若存在，会随源码同步到用户指定的远程
+    工程，并把远程副本权限收为 600；脚本从不回显其内容。
+  * 产物默认落在仓库根的 artifacts/<工程名>/（已被 .gitignore 忽略）。
   * 只下载"构建成功"的产物：远程构建成功后才写入
     .finger_manifest.sha256 / .finger_build_ok，fetch 校验 sha256 与时间戳，
     缺一不可；flash 再校验一次并拒绝陈旧产物（可用 --allow-stale 强制）。
 
 依赖：
   * Python 3.8+ 标准库。
-  * pyserial（仅 probe / monitor --engine pyserial 需要）：自动复用
+  * pyserial（仅 monitor --engine pyserial 需要）：自动复用
     ~/.platformio/penv 内已有的 pyserial，不安装任何东西。
   * 本机 pio / esptool：默认 ~/.platformio/penv/bin/ 下，可用参数或环境变量覆盖。
   * 远程：免密 ssh（BatchMode）+ rsync + pio（默认用 stm32-platformio/.venv 里的）。
@@ -40,7 +46,10 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve()
 ROOT = SCRIPT.parent.parent          # 工程根目录（tools/ 的上一级）
-ARTIFACTS_DEFAULT = ROOT / "artifacts"
+ARTIFACTS_ROOT = ROOT / "artifacts"
+PROJECT_DEFAULT = Path("firmware/microros_esp32s3")
+# 只在用户本机存在、绝不提交的私有网络覆盖头文件（位于工程的 include/ 下）。
+NETWORK_CONFIG_REL = Path("include") / "network_config.local.h"
 
 HOME = Path.home()
 PIO_DEFAULT = HOME / ".platformio" / "penv" / "bin" / "pio"
@@ -49,7 +58,6 @@ PENV_PY_DEFAULT = HOME / ".platformio" / "penv" / "bin" / "python"
 PENV_SITE_GLOB = HOME / ".platformio" / "penv" / "lib" / "python3.*" / "site-packages"
 
 ENV_ESP32 = "esp32s3_n16r8"
-ENV_NATIVE = "native"
 
 REMOTE_HOST_DEFAULT = os.environ.get("FINGERCTL_HOST", "wyyyz@10.126.126.10")
 REMOTE_DIR_DEFAULT = os.environ.get(
@@ -173,9 +181,19 @@ def sync_source(args) -> None:
     ssh_run(args.host, "mkdir -p " + q(args.remote_dir))
     cmd = ["rsync", "-a", *RSYNC_EXCLUDES,
            "--rsh=ssh " + " ".join(SSH_OPTS),
-           str(ROOT) + "/", f"{args.host}:{args.remote_dir}/"]
+           str(args.project) + "/", f"{args.host}:{args.remote_dir}/"]
     if run_stream(cmd) != 0:
         die("rsync 源码同步失败（检查免密 ssh / rsync 是否可用）。")
+    local_net = args.project / NETWORK_CONFIG_REL
+    if local_net.is_file():
+        remote_net = f"{args.remote_dir.rstrip('/')}/{NETWORK_CONFIG_REL.as_posix()}"
+        if ssh_run(args.host, f"chmod 600 {q(remote_net)}") != 0:
+            die(f"私有网络配置已同步但无法收紧远程权限: {remote_net}")
+        print(
+            "[fingerctl] 已私有同步 "
+            + NETWORK_CONFIG_REL.as_posix()
+            + "（内容不回显，远程权限 600）"
+        )
 
 
 def remote_build_dir(args) -> str:
@@ -246,20 +264,6 @@ def cmd_remote_build(args) -> None:
     write_marker_and_manifest(args, pio)
     print(f"[fingerctl] 远程构建完成: env={args.env}, 目录={remote_build_dir(args)}")
     print("[fingerctl] 下一步: python3 tools/fingerctl.py fetch")
-
-
-def cmd_remote_test(args) -> None:
-    if not args.no_sync:
-        sync_source(args)
-    pio = resolve_remote_pio(args)
-    rc = ssh_run(
-        args.host,
-        f"cd {q(args.remote_dir)} && env PLATFORMIO_CORE_DIR={q(args.remote_core_dir)} "
-        f"{q(pio)} test -d {q(args.remote_dir)} -e {q(args.env)}",
-    )
-    if rc != 0:
-        die(f"远程测试失败（env={args.env}）。")
-    print(f"[fingerctl] 远程测试通过: env={args.env}")
 
 
 # ---------------------------------------------------------------- fetch
@@ -364,10 +368,10 @@ def cmd_fetch(args) -> None:
 # ---------------------------------------------------------------- flash（本地烧录）
 
 
-def newest_source_mtime() -> float:
+def newest_source_mtime(project: Path) -> float:
     newest = 0.0
     for rel in ("platformio.ini", "src", "include", "lib"):
-        p = ROOT / rel
+        p = project / rel
         if not p.exists():
             continue
         if p.is_file():
@@ -423,7 +427,7 @@ def cmd_flash(args) -> None:
         if sha256_file(p) != expect.get(name):
             die(f"sha256 校验失败: {p}，请先 fetch。")
     stamp_m = stamp_path.stat().st_mtime
-    src_m = newest_source_mtime()
+    src_m = newest_source_mtime(args.project)
     if src_m > stamp_m + 1 and not args.allow_stale:
         die(
             "源码比已下载产物新（源码可能在产物之后又被修改），疑似陈旧产物。\n"
@@ -444,10 +448,10 @@ def cmd_flash(args) -> None:
     if rc != 0:
         die(f"esptool 烧录失败（退出码 {rc}）。")
     print("[fingerctl] 烧录完成。固件上电为 DISARMED，不会自动动作、无自检动作。")
-    print("[fingerctl] 验证可用: python3 tools/fingerctl.py probe --port <端口>")
+    print("[fingerctl] 可用 monitor 查看启动日志；连接状态与话题由 ROS 侧确认。")
 
 
-# ---------------------------------------------------------------- 串口（probe / monitor）
+# ---------------------------------------------------------------- 串口（monitor）
 
 
 def ensure_pyserial():
@@ -481,61 +485,6 @@ def open_serial_quietly(serial, port: str, baud: int):
     ser.open()
     ser.dtr, ser.rts = False, False
     return ser
-
-
-def read_until_quiet(ser, total_timeout: float, quiet: float = 0.4) -> bytes:
-    """读到 静默 quiet 秒 或 总超时。保证总能退出。"""
-    buf = bytearray()
-    deadline = time.monotonic() + total_timeout
-    last_rx = time.monotonic()
-    while time.monotonic() < deadline:
-        chunk = ser.read(256)
-        if chunk:
-            buf += chunk
-            last_rx = time.monotonic()
-        elif time.monotonic() - last_rx >= quiet:
-            break
-    return bytes(buf)
-
-
-def cmd_probe(args) -> None:
-    serial = ensure_pyserial()
-    ser = None
-    responses = {}
-    try:
-        ser = open_serial_quietly(serial, args.port, args.baud)
-        print(f"[fingerctl] 已打开 {args.port} @ {args.baud}（DTR/RTS 均保持无效，不自动复位）")
-        time.sleep(0.3)
-        ser.reset_input_buffer()
-        # Disable first; the remaining commands cannot energize a motor.
-        for i, cmd_str in enumerate(("STOP", "HELP", "STATUS")):
-            if i:
-                time.sleep(0.2)
-            ser.write((cmd_str + "\n").encode("ascii"))
-            print(f"\n>>> {cmd_str}")
-            data = read_until_quiet(ser, args.timeout)
-            if data:
-                responses[cmd_str] = data.decode("utf-8", errors="replace")
-                sys.stdout.write(data.decode("utf-8", errors="replace"))
-                if not data.endswith(b"\n"):
-                    print()
-            else:
-                print(f"(超时 {args.timeout}s 无响应)")
-    finally:
-        if ser is not None:
-            ser.dtr, ser.rts = False, False
-            ser.close()
-            print("\n[fingerctl] 串口已关闭")
-    expected = {
-        "STOP": "OK STOPPED",
-        "HELP": "Commands",
-        "STATUS": "STATUS armed=0 active=0 dir=- remaining_ms=0",
-    }
-    missing = [cmd for cmd, reply in expected.items()
-               if reply not in responses.get(cmd, "")]
-    if missing:
-        die("未收到预期固件应答: " + ", ".join(missing))
-    print("[fingerctl] probe 通过：STOP/HELP/STATUS 应答正确，DISARMED 且无活动电机；未发送 ARM/MOVE。")
 
 
 def cmd_monitor(args) -> None:
@@ -592,18 +541,23 @@ def cmd_info(_args) -> None:
     def chk(p: Path) -> str:
         return "OK " if p.exists() else "缺失"
 
+    project = ROOT / PROJECT_DEFAULT
+    default_artifacts = ARTIFACTS_ROOT / PROJECT_DEFAULT.name
+    default_remote = REMOTE_DIR_DEFAULT.rstrip("/") + "/" + PROJECT_DEFAULT.as_posix()
     rows = [
         ("工程根 ROOT", str(ROOT), "OK "),
-        ("本地产物目录", str(ARTIFACTS_DEFAULT), chk(ARTIFACTS_DEFAULT)),
+        ("默认 PlatformIO 工程", str(project), chk(project)),
+        ("本地产物目录(默认)", str(default_artifacts), chk(default_artifacts)),
+        ("私有网络配置(可选)", str(project / NETWORK_CONFIG_REL),
+         chk(project / NETWORK_CONFIG_REL)),
         ("本机 pio", str(PIO_DEFAULT), chk(PIO_DEFAULT)),
         ("本机 esptool", str(ESPTOOL_DEFAULT), chk(ESPTOOL_DEFAULT)),
         ("penv python(含pyserial)", str(PENV_PY_DEFAULT), chk(PENV_PY_DEFAULT)),
         ("远程 host", REMOTE_HOST_DEFAULT, "-"),
-        ("远程工程目录", REMOTE_DIR_DEFAULT, "-"),
+        ("远程工程目录(默认)", default_remote, "-"),
         ("远程 PIOCORE(显式)", REMOTE_CORE_DEFAULT, "-"),
         ("远程 pio 默认", REMOTE_PIO_DEFAULT, "-"),
         ("构建环境", ENV_ESP32, "-"),
-        ("测试环境(native)", ENV_NATIVE, "-"),
         ("烧录布局", " ".join(f"{o}:{n}" for o, n in FLASH_LAYOUT) + f", flash {FLASH_SIZE}", "-"),
     ]
     w = max(len(r[0]) for r in rows)
@@ -611,18 +565,25 @@ def cmd_info(_args) -> None:
         print(f"  {k:<{w}}  {s}  {v}")
     print(
         "\n以上为默认/环境变量解析结果，均可在各子命令用参数覆盖；"
-        "本工具不运行构建/测试/串口，除非显式调用对应子命令。"
+        "本工具不运行构建/串口，除非显式调用对应子命令。"
     )
 
 
 # ---------------------------------------------------------------- argparse
 
 
+def add_project_opt(sp):
+    sp.add_argument("--project", type=Path, default=PROJECT_DEFAULT,
+                    help="相对仓库根目录的 PlatformIO 工程"
+                         f"（默认 {PROJECT_DEFAULT.as_posix()}）")
+
+
 def add_remote_opts(sp):
+    add_project_opt(sp)
     sp.add_argument("--host", default=REMOTE_HOST_DEFAULT,
                     help=f"远程 ssh 目标（默认 {REMOTE_HOST_DEFAULT}，env FINGERCTL_HOST）")
-    sp.add_argument("--remote-dir", default=REMOTE_DIR_DEFAULT,
-                    help="远程工程目录（默认独立子目录，不动原 STM32 工程）")
+    sp.add_argument("--remote-dir",
+                    help="远程工程目录（默认远程仓库目录 + --project）")
     sp.add_argument("--remote-core-dir", default=REMOTE_CORE_DEFAULT,
                     help="显式远程 PIOCORE（默认共享父工程 .platformio）")
     sp.add_argument("--remote-pio", default=None,
@@ -637,30 +598,30 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="fingerctl",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description="finger-control: 远程编译/测试、拉取产物、本地烧录、安全串口。\n"
-                    "本工具绝不发送 ARM/MOVE；烧录必须 --motor-power-off。",
+        description="finger-control: 远程编译、拉取产物、本地烧录、串口监视。\n"
+                    "默认工程 firmware/microros_esp32s3；本工具不发送运动指令，"
+                    "烧录必须 --motor-power-off。",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("remote-build", help="rsync 同步源码到远程并用远程 pio 构建 esp32s3_n16r8")
+    p = sub.add_parser(
+        "remote-build",
+        help="rsync 同步源码到远程并构建固件（默认 firmware/microros_esp32s3）",
+    )
     add_remote_opts(p)
     add_sync_opt(p)
     p.add_argument("--env", default=ENV_ESP32, help=f"构建环境（默认 {ENV_ESP32}）")
     p.set_defaults(fn=cmd_remote_build)
 
-    p = sub.add_parser("remote-test", help="rsync 同步后在远程跑 native 纯逻辑测试")
-    add_remote_opts(p)
-    add_sync_opt(p)
-    p.add_argument("--env", default=ENV_NATIVE, help=f"测试环境（默认 {ENV_NATIVE}）")
-    p.set_defaults(fn=cmd_remote_test)
-
     p = sub.add_parser("fetch", help="下载 4 个镜像+清单，校验 sha256/时间戳（拒绝失败构建产物）")
     add_remote_opts(p)
     p.add_argument("--env", default=ENV_ESP32, help=f"固件环境（默认 {ENV_ESP32}）")
-    p.add_argument("--artifacts-dir", type=Path, default=ARTIFACTS_DEFAULT)
+    p.add_argument("--artifacts-dir", type=Path, default=None,
+                   help="本地产物目录（默认 artifacts/<工程名>）")
     p.set_defaults(fn=cmd_fetch)
 
     p = sub.add_parser("flash", help="本机 esptool 烧录（必须 --port 与 --motor-power-off）")
+    add_project_opt(p)
     p.add_argument("--port", required=True, help="串口设备，如 /dev/serial/by-id/… 或 /dev/ttyACM0")
     p.add_argument("--motor-power-off", action="store_true",
                    help="确认电机电源 VM 5V 已断开、仅 USB 供电（必选，安全开关）")
@@ -669,16 +630,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"esptool 路径（默认 {ESPTOOL_DEFAULT}，env FINGERCTL_ESPTOOL）")
     p.add_argument("--cmd-style", choices=("kebab", "snake"), default=None,
                    help="esptool 子命令风格：v5+=kebab(write-flash)，v4=snake(write_flash)；默认自动探测")
-    p.add_argument("--artifacts-dir", type=Path, default=ARTIFACTS_DEFAULT)
+    p.add_argument("--artifacts-dir", type=Path, default=None,
+                   help="本地产物目录（默认 artifacts/<工程名>）")
     p.add_argument("--allow-stale", action="store_true",
                    help="允许烧录早于源码最后修改的产物（默认拒绝）")
     p.set_defaults(fn=cmd_flash)
-
-    p = sub.add_parser("probe", help="只读安全探测：仅发送 HELP/STATUS/STOP，超时自动退出")
-    p.add_argument("--port", required=True, help="串口设备（必须显式指定）")
-    p.add_argument("--baud", type=int, default=BAUD_DEFAULT)
-    p.add_argument("--timeout", type=float, default=2.0, help="每条命令的读取超时秒数")
-    p.set_defaults(fn=cmd_probe)
 
     p = sub.add_parser("monitor", help="串口监视（默认 pio device monitor，打开不复位）")
     p.add_argument("--port", required=True, help="串口设备（必须显式指定）")
@@ -696,7 +652,30 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     # 环境变量覆盖 esptool 默认路径
     esptool_env = os.environ.get("FINGERCTL_ESPTOOL")
-    args = build_parser().parse_args()
+    ap = build_parser()
+    args = ap.parse_args()
+    if hasattr(args, "project"):
+        args.project = (ROOT / args.project).resolve()
+        try:
+            relative = args.project.relative_to(ROOT)
+        except ValueError:
+            ap.error("--project 必须在仓库内")
+        if not (args.project / "platformio.ini").is_file():
+            ap.error(f"不是 PlatformIO 工程: {args.project}")
+        if hasattr(args, "remote_dir") and args.remote_dir is None:
+            args.remote_dir = REMOTE_DIR_DEFAULT if relative == Path(".") else (
+                REMOTE_DIR_DEFAULT.rstrip("/") + "/" + relative.as_posix())
+        if hasattr(args, "artifacts_dir"):
+            if args.artifacts_dir is None:
+                args.artifacts_dir = ARTIFACTS_ROOT / args.project.name
+            elif not args.artifacts_dir.is_absolute():
+                args.artifacts_dir = (ROOT / args.artifacts_dir).resolve()
+            try:
+                args.artifacts_dir.relative_to(args.project)
+            except ValueError:
+                pass
+            else:
+                ap.error("--artifacts-dir 不能位于 PlatformIO 工程内（产物只放仓库 artifacts/，不入库）")
     if esptool_env and getattr(args, "esptool", None) == str(ESPTOOL_DEFAULT):
         args.esptool = esptool_env
     args.fn(args)

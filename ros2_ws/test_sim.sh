@@ -1,31 +1,71 @@
 #!/usr/bin/env bash
-# End-to-end bench check inside the container: sim -> apriltag -> estimator.
-# Prints topic rates, compares estimated joints with ground truth, records a bag.
-set -uo pipefail
-source /opt/ros/jazzy/setup.bash
-source /ws/ros2_ws/install/setup.bash
+# Automated sim2sim acceptance inside the finger-ros container.
+#
+#   ./test_sim.sh [duration_s] [warmup_s]
+#
+# Starts sim.launch.py headless, then listens (never commands, never records a
+# bag) and checks:
+#   * /finger/camera/image_rect + camera_info share one Unix acquisition stamp
+#     and the camera_optical_frame frame, and detections copy that stamp;
+#   * all four IMUs carry Unix stamps;
+#   * /finger/sim/ground_truth moves every joint independently;
+#   * /finger/controller/joints, interpolated truth at the controller header
+#     stamp, stays within 2 deg p95 and 90% coverage after warmup.
+#
+# Exit status is non-zero on any violation.  FINGER_WS_SETUP lets an isolated
+# build (e.g. /tmp/finger-install/setup.bash) be tested without touching the
+# user's install tree.  FINGER_TEST_RENDER3D=false overrides the sim renderer
+# when offscreen rendering is CPU-bound (the flat background still shows tags).
+set -o pipefail
 
-OUT=${1:-/ws/ros2_ws/bags/smoke}
-rm -rf "$OUT"
-mkdir -p "$(dirname "$OUT")"
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+SETUP=${FINGER_WS_SETUP:-/ws/ros2_ws/install/setup.bash}
+DURATION=${1:-14}
+WARMUP=${2:-4}
+RENDER3D=${FINGER_TEST_RENDER3D:-}
 
-ros2 launch finger_bringup sim.launch.py view_mode:=image > /tmp/sim_launch.log 2>&1 &
+if [ -f /opt/ros/jazzy/setup.bash ]; then
+    # shellcheck disable=SC1091
+    source /opt/ros/jazzy/setup.bash || exit
+fi
+if [ ! -f "$SETUP" ]; then
+    echo "test_sim: missing workspace setup: $SETUP" >&2
+    echo "test_sim: build the workspace or set FINGER_WS_SETUP" >&2
+    exit 2
+fi
+# shellcheck disable=SC1090
+source "$SETUP" || exit
+set -u
+
+LOG=$(mktemp /tmp/finger-sim-acceptance.XXXXXX.log)
+LAUNCH=""
+cleanup() {
+    if [ -n "$LAUNCH" ]; then
+        kill -INT -- "-$LAUNCH" 2>/dev/null || kill -INT "$LAUNCH" 2>/dev/null
+        wait "$LAUNCH" 2>/dev/null
+    fi
+    rm -f "$LOG"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT TERM
+
+LAUNCH_ARGS=(view_mode:=headless)
+if [ -n "$RENDER3D" ]; then
+    LAUNCH_ARGS+=(render3d:="$RENDER3D")
+fi
+echo "test_sim: launch finger_bringup sim.launch.py ${LAUNCH_ARGS[*]}"
+setsid ros2 launch finger_bringup sim.launch.py "${LAUNCH_ARGS[@]}" \
+    >"$LOG" 2>&1 &
 LAUNCH=$!
-sleep 12
 
-echo "--- topics"
-ros2 topic list | sort
-echo "--- rates"
-timeout 6 ros2 topic hz /finger/camera/image_raw 2>&1 | tail -2
-timeout 6 ros2 topic hz /finger/imu/link1 2>&1 | tail -2
-echo "--- move the simulated joints"
-ros2 topic pub --once /finger/motors/cmd_array std_msgs/msg/Float64MultiArray \
-    "{data: [0.25, -0.15, 0.2, 0.1]}"
-sleep 3
-timeout 8 ros2 bag record -o "$OUT" /finger/joints /finger/sim/ground_truth /finger/tags \
-    /finger/camera/image_raw 2>&1 | tail -2
-echo "--- bag info"
-ros2 bag info "$OUT" | tail -12
-kill $LAUNCH 2>/dev/null
-wait $LAUNCH 2>/dev/null
-echo "SIM_CHECK_DONE"
+timeout --signal=INT --kill-after=5 $((DURATION + 60)) \
+    python3 "$HERE/test_sim_acceptance.py" \
+    --duration "$DURATION" --warmup "$WARMUP"
+STATUS=$?
+
+if [ "$STATUS" -ne 0 ]; then
+    echo "---- sim.launch.py log (tail) ----" >&2
+    tail -n 60 "$LOG" >&2
+fi
+rm -f "$LOG"
+exit "$STATUS"

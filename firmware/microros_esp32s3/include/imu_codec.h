@@ -1,6 +1,5 @@
 #pragma once
-// Pure-C++ MPU6050 burst decode (copied from the serial firmware's
-// include/imu_codec.h, reply formatting dropped). No Arduino dependencies.
+// Pure-C++ MPU6050 burst decode. No Arduino dependencies.
 #include <cstdint>
 
 #include "config.h"

@@ -1,6 +1,4 @@
-# ROS 2 Jazzy toolchain for the finger stack.
-# Prefers released community packages; only the joint estimator and the
-# MuJoCo bridge are local code.
+# ROS 2 Jazzy toolchain for calibrated control and hardware-free simulation.
 FROM ros:jazzy
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -29,17 +27,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-jazzy-cv-bridge \
         ros-jazzy-compressed-image-transport \
         ros-jazzy-xacro \
+        ros-jazzy-v4l2-camera \
         ros-jazzy-rmw-cyclonedds-cpp \
+        ros-jazzy-rmw-fastrtps-cpp \
         python3-opencv \
         python3-numpy \
         python3-scipy \
         python3-pip \
+        python3-pytest \
         python3-colcon-common-extensions \
         openssh-server \
         v4l-utils \
         libosmesa6 \
         libegl1 \
+        libglfw3 \
         ffmpeg \
+        gstreamer1.0-plugins-base \
+        gstreamer1.0-plugins-good \
+        gstreamer1.0-plugins-bad \
+        gstreamer1.0-plugins-ugly \
+        gstreamer1.0-libav \
+        gstreamer1.0-tools \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --break-system-packages --no-cache-dir \

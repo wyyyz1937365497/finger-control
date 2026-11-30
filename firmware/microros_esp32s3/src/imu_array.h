@@ -1,36 +1,68 @@
 #pragma once
 // Hardware I2C + TCA9548A CH0..CH3 acquisition, isolated from the micro-ROS loop.
-// Adapted from the serial firmware's src/imu_array.{h,cpp}: the acquisition task
-// pinned to core 0 does all I2C; the main loop only copies snapshots under a
-// short spinlock and never touches the bus.
+// The acquisition task pinned to core 0 does all I2C; the main loop only copies
+// snapshots and diagnostics under a short spinlock and never touches the bus.
+//
+// A channel whose startup configuration was missed, or whose sample reads keep
+// failing, is not written off for the rest of the boot. The acquisition task
+// retries one such channel at a time, at a per-channel staggered interval of at
+// least one second, and only after every ready channel in the same sweep read
+// successfully. An absent sensor stops after the two address probes; the
+// multi-write configuration stage runs only after an address ACK, and a failing
+// stage returns immediately. With the bounded Wire timeout, one attempt costs a
+// few timeouts at worst, once per second, so it can delay but never replace the
+// healthy channels' acquisition.
 #include <Arduino.h>
 
 #include <atomic>
 
 #include "config.h"
 
-// Why a channel has no usable data. Reported once per failed transaction.
-enum class ImuErr : uint8_t {
-  NONE = 0,        // last transaction succeeded
-  NO_SAMPLE = 1,   // channel polled, but no sample stored yet
-  BUS_TIMEOUT = 2, // I2C transaction failed (NACK, lost arbitration, timeout)
-  WRONG_ID = 3,    // WHO_AM_I mismatch: wrong or unsupported device
-  INIT = 4,        // configuration stage failed after a good WHO_AM_I
-};
-
-// Fixed-size, trivially copyable per-channel snapshot.
+// Fixed-size, trivially copyable per-channel snapshot. ImuDiagnostic carries
+// the exact acquisition stage; snapshot only tells whether these numbers are
+// safe to publish.
 struct ImuSnapshot {
   uint32_t seq = 0;   // increments on every stored sample OR failed read
   int64_t t_us = 0;   // esp_timer_get_time() taken at read completion
   bool valid = false; // false: never trust or send the numbers below
-  ImuErr error = ImuErr::NO_SAMPLE;
   float accel_mps2[3] = {0, 0, 0};  // SI: m/s^2, raw sensor axes
   float gyro_rad_s[3] = {0, 0, 0};  // SI: rad/s, raw sensor axes
   float temp_c = 0.0f;
 };
 
+// Exact stage reached by the last acquisition outcome. These are transaction
+// results, not electrical diagnoses: state 3 means both address probes failed,
+// it does not claim that the sensor is physically absent. States 3 and 4 leave
+// `address` zero because no single sensor address was selected.
+enum class ImuDiagState : uint8_t {
+  kOk = 0,                // last sample read succeeded and is stored valid
+  kNoSample = 1,          // waiting: no valid sample since configuration
+  kMuxFailure = 2,        // TCA channel select or closing write failed
+  kNoAck = 3,             // neither 0x68 nor 0x69 acknowledged
+  kBothAck = 4,           // both 0x68 and 0x69 acknowledged
+  kWhoReadFailed = 5,     // WHO_AM_I read transaction failed
+  kWhoUnsupported = 6,    // WHO_AM_I is not 0x68/0x70/0x71
+  kConfigFailed = 7,      // configuration write or readback failed
+  kSampleReadFailed = 8,  // sample burst read failed after a good mux select
+};
+
+// Read-only copy of one channel's last outcome:
+//   state    = ImuDiagState value above
+//   address  = sensor address used by that outcome, 0 when no sensor
+//              transaction ran
+//   who      = WHO_AM_I byte when known, 0 otherwise
+//   sequence = ImuSnapshot::seq, the number of acquisition outcomes so far
+struct ImuDiagnostic {
+  uint8_t state = static_cast<uint8_t>(ImuDiagState::kNoSample);
+  uint8_t address = 0;
+  uint8_t who = 0;
+  uint32_t sequence = 0;
+};
+
 class ImuArray {
  public:
+  ImuArray();
+
   // Create and pin the acquisition task to core 0. Returns false only when the
   // task could not be created.
   bool startTask();
@@ -38,26 +70,39 @@ class ImuArray {
   // Copy one channel snapshot under a short critical section.
   bool snapshot(uint8_t channel, ImuSnapshot& out) const;
 
-  bool started() const { return started_.load(std::memory_order_acquire); }
-  bool channelReady(uint8_t channel) const;
-  ImuErr initError(uint8_t channel) const;
+  // Copy the last outcome for one channel under the same critical section, so
+  // state/address/who/sequence always describe one consistent transaction.
+  ImuDiagnostic diagnostic(uint8_t channel) const;
 
  private:
   static void taskEntry(void* arg);
   void taskRun();
   void initBusAndSensors();
-  void initChannel(uint8_t channel);
-  void pollChannel(uint8_t channel);
-  void store(uint8_t channel, const ImuSnapshot& s);
+  bool initChannel(uint8_t channel);
+  bool pollChannel(uint8_t channel);
+  void retryFailedChannel(uint32_t now_ms);
+  void setChannelState(uint8_t channel, bool ready, ImuDiagState state,
+                       uint8_t address, uint8_t who);
+  void store(uint8_t channel, const ImuSnapshot& s, ImuDiagState state,
+             uint8_t address, uint8_t who);
 
   mutable portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
   ImuSnapshot snap_[cfg::IMU_COUNT]{};
 
+  // All fields below are written by the acquisition task; diagnostic() and
+  // snapshot() copy them under lock_.
   bool ready_[cfg::IMU_COUNT] = {};
-  ImuErr init_err_[cfg::IMU_COUNT] = {};
   uint32_t next_seq_[cfg::IMU_COUNT] = {};
   uint8_t addresses_[cfg::IMU_COUNT] = {};
   uint8_t who_[cfg::IMU_COUNT] = {};
+  ImuDiagState diag_state_[cfg::IMU_COUNT];
+  uint8_t diag_address_[cfg::IMU_COUNT] = {};
+  uint8_t diag_who_[cfg::IMU_COUNT] = {};
+
+  // Task-private retry bookkeeping (never read by the main loop).
+  uint8_t sample_fail_[cfg::IMU_COUNT] = {};
+  uint32_t next_retry_ms_[cfg::IMU_COUNT] = {};
+  bool bus_ready_ = false;
   std::atomic<bool> started_{false};
 };
 

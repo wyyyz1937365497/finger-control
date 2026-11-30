@@ -25,7 +25,6 @@ setup(
             "joint_view = finger_sim.joint_view:main",
             "joint_accuracy = finger_sim.joint_accuracy:main",
             "joint_trajectory = finger_sim.trajectory:main",
-            "make_sim_reference = finger_sim.make_sim_reference:main",
         ],
     },
 )

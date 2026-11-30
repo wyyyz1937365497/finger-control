@@ -1,8 +1,4 @@
-# Mapping from the labelled forward direction (optical positive) to the CAD
-# joint coordinate. The live viewer used these signs: flexion joints turn
-# negative for physical forward; J2's direction was never verified on hardware.
+# Estimator cadence for the CAD joint estimator.
 joint_estimator:
   ros__parameters:
-    auto_sign: true
-    sign: [-1.0, 1.0, -1.0, -1.0]
     publish_hz: 50.0

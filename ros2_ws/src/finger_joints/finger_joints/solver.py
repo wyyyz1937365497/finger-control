@@ -1,99 +1,121 @@
-"""Per-joint hinge angles from adjacent AprilTag relative rotations.
-
-Ported from ``simulation/finger_sim/host/joint_tracking.py``. The planar-tag
-pose has two nearly equal PnP branches, so every frame keeps all branch
-combinations and picks the one closest to the previous accepted rotation.
-The hinge axis and the zero rotation come from a one-off labelled capture;
-they are never re-estimated while tracking.
-"""
+"""Recover the serial chain directly from calibrated tag corner pixels."""
 from __future__ import annotations
 
-import itertools
 import json
 from pathlib import Path
 
 import cv2
 import numpy as np
-
-MAX_PX = 3.0
-MARGIN_PX = .5
-MAX_ROT_DEG = 60.
-
-
-def _rmse(predicted, observed):
-    return float(np.sqrt(np.mean(np.sum(np.square(predicted - observed), axis=1))))
-
-
-def pnp_candidates(points, pixels, K, distortion):
-    ok, rvecs, tvecs, _ = cv2.solvePnPGeneric(
-        points, pixels, K, distortion, flags=cv2.SOLVEPNP_IPPE_SQUARE)
-    out = []
-    for r, t in zip(rvecs, tvecs) if ok else ():
-        rotation = cv2.Rodrigues(r)[0]
-        if np.all((points @ rotation.T + t.reshape(3))[:, 2] > 0):
-            projected = cv2.projectPoints(points, r, t, K, distortion)[0].reshape(4, 2)
-            out.append((_rmse(projected, pixels), rotation))
-    return sorted(out, key=lambda c: c[0])
+from scipy.optimize import least_squares
 
 
 class JointSolver:
-    """Loads ``joint_reference.json`` written by ``joint_reference.py``."""
+    def __init__(self, manifest_path, marker_layout="", max_reprojection_px=2.0):
+        manifest = json.loads(Path(manifest_path).read_text())
+        joints = manifest["joints"]
+        self.names = [joint["name"] for joint in joints]
+        bodies = ["base", *(joint["body"] for joint in joints)]
+        self.offset = [np.asarray(manifest["bodies"][body]["pos_in_parent_m"])
+                       for body in bodies[1:]]
+        self.axes = np.array([joint["axis_direction_cad"] for joint in joints])
+        self.axes /= np.linalg.norm(self.axes, axis=1)[:, None]
+        self.limits = np.asarray([joint["range_rad"] for joint in joints]).T
+        self.max_reprojection_px = max_reprojection_px
+        layout = json.loads(Path(marker_layout).read_text()) if marker_layout else manifest
+        self.markers = {}
+        for marker in layout["markers"]:
+            tag_id, body = int(marker["id"]), bodies.index(marker["body"])
+            mount = np.asarray(marker["T_body_marker"], dtype=float)
+            h = float(marker["marker_size_m"]) / 2
+            square = np.array([[-h, h, 0.], [h, h, 0.], [h, -h, 0.], [-h, -h, 0.]])
+            if (tag_id in self.markers or not np.isfinite(h) or h <= 0
+                    or mount.shape != (4, 4) or not np.all(np.isfinite(mount))
+                    or not np.allclose(mount[3], [0, 0, 0, 1])
+                    or not np.allclose(mount[:3, :3].T @ mount[:3, :3], np.eye(3), atol=1e-5)
+                    or np.linalg.det(mount[:3, :3]) < 0.999):
+                raise ValueError(f"invalid marker layout for ID {tag_id}")
+            self.markers[tag_id] = (body, mount, square, square @ mount[:3, :3].T + mount[:3, 3])
+        if not any(body == 0 for body, *_ in self.markers.values()):
+            raise ValueError("marker layout needs a fixed base tag")
+        self.previous = None
 
-    def __init__(self, manifest_path, reference_path, camera_info=None):
-        self.manifest = json.loads(Path(manifest_path).read_text())
-        self.reference = json.loads(Path(reference_path).read_text())
-        self.points = {int(m["id"]): np.asarray(m["corners_marker_m"], dtype=float)
-                       for m in self.manifest["markers"]}
-        self.ids = sorted(self.points)
-        if camera_info is None:
-            camera = self.manifest["camera"]
-            self.K = np.asarray(camera["K"], dtype=float)
-            self.distortion = np.asarray(camera["distortion"], dtype=float)
-        else:
-            self.K = np.asarray(camera_info.k, dtype=float).reshape(3, 3)
-            self.distortion = np.asarray(camera_info.d, dtype=float)
-        # apriltag reports corners counter-clockwise as seen in the image;
-        # the CAD marker frame lists them clockwise. ``corner_order`` maps one
-        # onto the other (a reversed list, never a rotation).
-        self.corner_order = [int(i) for i in self.reference.get("corner_order", [0, 1, 2, 3])]
-        self.zero = [np.asarray(r, dtype=float) for r in self.reference["zero_rotations"]]
-        self.axes = {int(k): np.asarray(v, dtype=float) for k, v in self.reference["axes"].items()}
-        self.tags = [int(t) for t in self.reference["tag_order"]]
+    def _fit(self, ids, pixels, k, initial):
+        dofs = len(self.names)
+        point_body = np.repeat([self.markers[i][0] for i in ids], 4)
+        points = np.concatenate([self.markers[i][3] for i in ids])
+        cached = None
 
-    def candidates(self, detections):
-        missing = set(self.ids) - detections.keys()
-        if missing:
-            raise ValueError(f"missing marker(s) {sorted(missing)}")
-        options = {}
-        for i in self.ids:
-            # IPPE_SQUARE needs the canonical TL,TR,BR,BL order; reorder the
-            # detections, never the object points.
-            pixels = np.asarray(detections[i], dtype=float)[self.corner_order]
-            found = [c for c in pnp_candidates(self.points[i], pixels, self.K, self.distortion)
-                     if c[0] <= MAX_PX]
-            if not found:
-                raise ValueError(f"unreliable PnP for ID{i}")
-            ceiling = min(MAX_PX, found[0][0] + MARGIN_PX)
-            options[i] = [r for error, r in found if error <= ceiling]
-        return options
+        def evaluate(x):
+            nonlocal cached
+            if cached is not None and np.array_equal(x, cached[0]):
+                return cached[1:]
+            rotations, origins, axes_base = [np.eye(3)], [np.zeros(3)], []
+            for axis, offset, q in zip(self.axes, self.offset, x[6:]):
+                parent = rotations[-1]
+                axes_base.append(parent @ axis)
+                origins.append(origins[-1] + parent @ offset)
+                rotations.append(parent @ cv2.Rodrigues(axis * q)[0])
+            base_points = np.einsum("nij,nj->ni", np.asarray(rotations)[point_body], points)
+            base_points += np.asarray(origins)[point_body]
+            image, jac = cv2.projectPoints(base_points, x[:3], x[3:6], k, None)
+            camera = cv2.Rodrigues(x[:3])[0]
+            d_pixel_d_base = jac[:, 3:6].reshape(-1, 2, 3) @ camera
+            d_pixel_d_q = np.zeros((len(points), 2, dofs))
+            for j, axis in enumerate(axes_base):
+                affected = point_body > j
+                d_point = np.cross(axis, base_points[affected] - origins[j + 1])
+                d_pixel_d_q[affected, :, j] = np.einsum(
+                    "nij,nj->ni", d_pixel_d_base[affected], d_point)
+            depth = base_points @ camera[2] + x[5]
+            cached = (x.copy(), (image.reshape(-1, 2) - pixels).ravel(),
+                      np.column_stack((jac[:, :6], d_pixel_d_q.reshape(-1, dofs))), depth)
+            return cached[1:]
 
-    def observe(self, detections, prior_deg=None):
-        options = self.candidates(detections)
-        prior = prior_deg or {}
-        angles, magnitudes = {}, {}
-        for j in range(1, 5):
-            best = None
-            for parent, child in itertools.product(options[self.tags[j - 1]],
-                                                   options[self.tags[j]]):
-                delta = (parent.T @ child) @ self.zero[j - 1].T
-                vector = cv2.Rodrigues(delta)[0].reshape(3)
-                angle = float(np.degrees(self.axes[j] @ vector))
-                if abs(angle) > MAX_ROT_DEG:
-                    continue
-                score = abs(angle - prior.get(j, 0.))
-                if best is None or score < best[0]:
-                    best = (score, angle, float(np.degrees(np.linalg.norm(vector))))
-            if best is None:
-                raise ValueError(f"J{j}: no plausible branch pair")
-            angles[j], magnitudes[j] = best[1], best[2]
-        return angles, magnitudes
+        lower = np.r_[np.full(6, -np.inf), self.limits[0]]
+        upper = np.r_[np.full(6, np.inf), self.limits[1]]
+        # SciPy's robust loss rescales residuals and Jacobians in place.
+        fit = least_squares(lambda x: evaluate(x)[0].copy(), initial,
+                            jac=lambda x: evaluate(x)[1].copy(), loss="soft_l1",
+                            f_scale=1.0, x_scale="jac", bounds=(lower, upper), max_nfev=35)
+        error, jac, depth = evaluate(fit.x)
+        rmse = np.sqrt(np.mean(np.sum(error.reshape(-1, 4, 2)**2, axis=2), axis=1))
+        if (np.any(depth <= 0) or np.any(rmse > self.max_reprojection_px)
+                or np.linalg.matrix_rank(jac) < 6 + dofs):
+            return None
+        # The inverse projection Jacobian exposes poorly observable joints.
+        sigma = np.linalg.norm(np.linalg.pinv(jac)[6:], axis=1) * max(0.25, float(rmse.mean()))
+        if np.any(sigma > np.radians(3.0)):
+            return None
+        return fit.cost, fit.x, np.maximum(sigma, np.radians(0.25))
+
+    def observe(self, detections, k):
+        """Return CAD angles and their stddev in radians, or None if underconstrained."""
+        ids = [i for i in self.markers if i in detections]
+        anchors = [i for i in ids if self.markers[i][0] == 0]
+        if not anchors or 8 * len(ids) < 6 + len(self.names) or not any(
+                self.markers[i][0] == len(self.names) for i in ids):
+            return None
+        pixels = np.concatenate([detections[i] for i in ids])
+        if self.previous is not None:
+            best = self._fit(ids, pixels, k, self.previous)
+            if best is not None:
+                _, self.previous, sigma = best
+                return self.previous[6:].copy(), sigma
+        anchor = max(anchors, key=lambda i: cv2.contourArea(detections[i].astype(np.float32)))
+        _, mount, square, _ = self.markers[anchor]
+        ok, rvecs, tvecs, _ = cv2.solvePnPGeneric(
+            square, detections[anchor], k, None, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+        fits = []
+        for rvec, tvec in zip(rvecs, tvecs) if ok else ():
+            rotation = cv2.Rodrigues(rvec)[0] @ mount[:3, :3].T
+            translation = tvec.ravel() - rotation @ mount[:3, 3]
+            initial = np.r_[cv2.Rodrigues(rotation)[0].ravel(), translation,
+                            self.limits.mean(axis=0)]
+            if np.all(np.isfinite(initial)):
+                fit = self._fit(ids, pixels, k, initial)
+                if fit is not None:
+                    fits.append(fit)
+        if not fits:
+            return None
+        _, self.previous, sigma = min(fits, key=lambda fit: fit[0])
+        return self.previous[6:].copy(), sigma

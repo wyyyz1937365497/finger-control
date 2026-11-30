@@ -6,7 +6,7 @@ namespace {
 inline uint8_t pwm_channel(uint8_t motor) { return static_cast<uint8_t>(motor - 1); }
 
 // Logical direction -> TB6612 IN1/IN2 levels, honoring the per-motor wiring
-// invert flag (same rule as the serial firmware's include/tb6612_map.h).
+// invert flag.
 inline void coil_levels(int8_t dir, bool invert, bool& in1, bool& in2) {
   const bool forward = (dir > 0) != invert;
   in1 = forward;

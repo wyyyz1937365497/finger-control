@@ -1,120 +1,105 @@
-"""Bounded Kalman filter for one hinge angle driven by a projected gyro rate.
-
-Same model the hand-written viewer used: two states (angle, gyro bias), gyro
-propagation between optical corrections, bias learned while the link is still.
-Times are Unix seconds; the estimator never assumes a fixed camera rate.
-"""
+"""Acquisition-time fusion of tag angles and differential link gyros."""
 from __future__ import annotations
 
 from collections import deque
 
 import numpy as np
 
-RAD2DEG = 57.29577951308232
-DEG2RAD = 1. / RAD2DEG
-VISION_R_STD_DEG = 1.5      # single-frame tag-pair angle noise, measured 1-3 deg
-BIAS_RW = 1e-3              # rad^2/s^3, generous drift allowance
-ANGLE_RW = 0.15 * DEG2RAD   # rad^2/s^3
-MAX_PREDICT_S = 1.0
-STILL_WINDOW_S = 2.2
-STILL_MIN_S = 1.5
+NS_PER_S = 1_000_000_000
+MAX_IMU_GAP_NS = 40_000_000
+MAX_VISION_GAP_NS = 500_000_000
+MAX_HOLD_NS = 220_000_000
 
 
-class HingeFilter:
-    def __init__(self, projection, vision_std_deg=VISION_R_STD_DEG):
-        # projection: 3-vector that turns sensor gyro into this hinge's rate
-        self.projection = np.asarray(projection, dtype=float)
-        self.vision_r = np.square(vision_std_deg * DEG2RAD)
-        self.x = np.zeros(2)
-        self.P = np.diag(np.square([3. * DEG2RAD, 0.02]))
-        self.anchored = False
-        self.last_t = None
-        self.integrated_deg = 0.
-        self.rate_rad_s = 0.
-        self.still = deque()
-        self.bias_ready = False
+class JointFusion:
+    def __init__(self, axes, mounts):
+        # A hinge axis is invariant under the parent-to-child hinge rotation.
+        # Project each link onto that axis in its own body frame before taking
+        # the difference. The fixed base needs no IMU.
+        self.axes = axes
+        self.mounts = mounts
+        self.samples = [deque(maxlen=256) for _ in axes]
+        self.t = None
+        self.last_vision = None
+        self.angle = np.zeros(len(axes))
+        self.bias = np.zeros(len(axes))
+        self.p00 = np.zeros(len(axes))
+        self.p01 = np.zeros(len(axes))
+        self.p11 = np.full(len(axes), 0.035**2)
+        self.velocity = None
+        self.without_gyro_ns = np.zeros(len(axes), dtype=np.int64)
 
-    def reset_anchor(self):
-        self.anchored = False
-        self.integrated_deg = 0.
-
-    def propagate(self, t, gyro_sensor_rad_s, accel_sensor_m_s2, still_hint=True):
-        """Integrate to time ``t`` (Unix seconds). Returns True on a new sample."""
-        gyro = np.asarray(gyro_sensor_rad_s, dtype=float)
-        accel = np.asarray(accel_sensor_m_s2, dtype=float)
+    def imu(self, index, stamp, gyro, accel):
+        samples = self.samples[index]
         if not (np.isfinite(gyro).all() and np.isfinite(accel).all()):
-            return False
-        if self.last_t is None:
-            self.last_t = t
-            self._collect(t, gyro, accel)
-            return False
-        dt = t - self.last_t
-        if dt <= 0.:
-            return False
-        if dt > MAX_PREDICT_S:
-            self.last_t = t
-            self.still.clear()
-            self.P = np.diag(np.square([3. * DEG2RAD, 0.05]))
-            return False
-        self.last_t = t
-        if not self.bias_ready:
-            self._collect(t, gyro, accel)
-            if self.bias_ready:
-                dt = 0.
+            return
+        if not samples or stamp > samples[-1][0]:
+            samples.append((stamp, self.mounts[index] @ gyro))
+
+    def _gyro(self, stamp):
+        for samples in self.samples:
+            while len(samples) >= 2 and samples[1][0] <= stamp:
+                samples.popleft()
+            if not samples or samples[0][0] > stamp:
+                yield None
+                continue
+            start, g0 = samples[0]
+            if start == stamp:
+                yield g0
+            elif len(samples) >= 2 and samples[1][0] - start <= MAX_IMU_GAP_NS:
+                end, g1 = samples[1]
+                yield g0 + (g1 - g0) * ((stamp - start) / (end - start))
             else:
-                return False
-        # The bias state is a scalar along the projection axis; projecting the
-        # raw gyro first is the only correct order (subtracting a scalar from
-        # all three axes changes the direction of the vector).
-        rate = float(self.projection @ gyro) - float(self.x[1])
-        new_rate = .5 * (rate + self.rate_rad_s)
-        self.rate_rad_s = rate
-        self.x[0] += new_rate * dt
-        self.integrated_deg += new_rate * dt * RAD2DEG
-        q = np.diag([ANGLE_RW * dt * dt, BIAS_RW * dt * dt])
-        self.P = self.P + q
-        return True
+                yield None
 
-    def _collect(self, t, gyro, accel):
-        self.still.append((t, gyro, accel))
-        while t - self.still[0][0] > STILL_WINDOW_S:
-            self.still.popleft()
-        if len(self.still) < 15 or t - self.still[0][0] < STILL_MIN_S:
+    def advance(self, stamp):
+        if self.t is None or stamp <= self.t:
             return
-        rates = np.asarray([row[1] for row in self.still])
-        force = np.asarray([row[2] for row in self.still])
-        if (np.max(rates.std(axis=0)) > .05 or np.max(force.std(axis=0)) > .35
-                or np.max(np.abs(np.linalg.norm(force.mean(axis=0)) - 9.81)) > 1.5):
-            return
-        # A slow but steady motion has a low standard deviation; require every
-        # sample to look like rest before trusting the window as a bias.
-        if float(np.max(np.abs(self.projection @ rates.T))) > .03:
-            return
-        self.x[1] = float(np.mean(self.projection @ rates.T))
-        self.bias_ready = True
-        self.still.clear()
+        elapsed = stamp - self.t
+        gyro = list(self._gyro(self.t + elapsed // 2))
+        rates = np.zeros(len(gyro))
+        valid = np.zeros(len(gyro), dtype=bool)
+        for j, axis in enumerate(self.axes):
+            if gyro[j] is not None and (j == 0 or gyro[j - 1] is not None):
+                rates[j] = axis @ gyro[j] - (axis @ gyro[j - 1] if j else 0.)
+                valid[j] = True
+        self.t = stamp
+        self.without_gyro_ns[~valid] += elapsed
+        self.velocity = rates - self.bias if np.all(valid) else None
+        dt = elapsed / NS_PER_S
+        drive = dt * valid
+        self.angle += (rates - self.bias) * drive
+        # F = [[1, -dt], [0, 1]]. Without a gyro, hold the angle but
+        # increase its uncertainty so the next camera observation dominates.
+        self.p00 += drive**2 * self.p11 - 2 * drive * self.p01
+        self.p00 += dt * np.where(valid, 0.014**2, 0.35**2)
+        self.p01 -= drive * self.p11
+        self.p11 += dt * 0.006**2
 
-    def correct(self, angle_deg, stamp_s):
-        """Optical angle correction, interpolated to the sample time."""
-        if not self.anchored:
-            self.x[0] = angle_deg * DEG2RAD
-            self.P[0, 0] = self.vision_r
-            self.anchored = True
-            return
-        z = angle_deg * DEG2RAD
-        innovation = z - self.x[0]
-        s = self.P[0, 0] + self.vision_r
-        gate = 4. * np.sqrt(s)
-        if abs(innovation) > gate:
-            # A planar tag can jump a whole branch; drop the frame instead of
-            # snapping the model. The floor keeps slow bias drift correctable.
-            return
-        k = self.P[:, 0] / s
-        self.x += k * innovation
-        self.P -= np.outer(k, self.P[0, :])
+    def vision(self, stamp, angle, sigma):
+        self.advance(stamp)
+        variance = sigma**2
+        if self.last_vision is None or stamp - self.last_vision > MAX_VISION_GAP_NS:
+            self.t = stamp
+            self.angle[:] = angle
+            self.p00[:] = variance
+            self.p01.fill(0.)
+            self.velocity = None
+        else:
+            innovation = angle - self.angle
+            s = self.p00 + variance
+            if np.any(np.abs(innovation) > 5.0 * np.sqrt(s)):
+                return
+            k0, k1 = self.p00 / s, self.p01 / s
+            self.angle += k0 * innovation
+            self.bias += k1 * innovation
+            self.p11 -= k1 * self.p01
+            self.p01 *= 1. - k0
+            self.p00 *= 1. - k0
+        self.last_vision = stamp
+        self.without_gyro_ns.fill(0)
 
-    def angle_deg(self, now_s):
-        if not self.anchored or self.last_t is None:
-            return None
-        dt = max(0., min(now_s - self.last_t, MAX_PREDICT_S))
-        return (self.x[0] + self.rate_rad_s * dt) * RAD2DEG
+    def fresh(self, stamp):
+        return (self.last_vision is not None and stamp - self.last_vision <= MAX_VISION_GAP_NS
+                and np.all(self.without_gyro_ns <= MAX_HOLD_NS))
+

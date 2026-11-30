@@ -8,15 +8,19 @@ services:
     stdin_open: true
     tty: true
     volumes:
-      - /home/wyyyz/WS/finger-control:/ws
+      # FINGER_REPO defaults to the repo root one level above this file.
+      - ${FINGER_REPO:-..}:/ws
       - /dev:/dev
+      - /tmp/.X11-unix:/tmp/.X11-unix
       - ~/.ssh/authorized_keys:/seed/authorized_keys:ro
     environment:
-      - ROS_DOMAIN_ID=42
-      - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-      - DISPLAY=${DISPLAY}
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42}
+      - RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
+      - DISPLAY=${DISPLAY:-}
       - QT_X11_NO_MITSHM=1
-      - MUJOCO_GL=osmesa
+      # osmesa is headless-safe; use MUJOCO_GL=glfw with DISPLAY for a window.
+      - MUJOCO_GL=${MUJOCO_GL:-osmesa}
+      - PYOPENGL_PLATFORM=${PYOPENGL_PLATFORM:-osmesa}
     command: ["/usr/local/bin/container-entrypoint.sh"]
 
   agent:
@@ -24,6 +28,6 @@ services:
     container_name: finger-agent
     network_mode: host
     environment:
-      - ROS_DOMAIN_ID=42
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42}
     command: udp4 --port 8888 -v4
     restart: unless-stopped

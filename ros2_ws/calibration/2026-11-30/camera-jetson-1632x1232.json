@@ -1,0 +1,69 @@
+{
+  "schema": "finger-camera-intrinsics-1",
+  "status": "ready",
+  "image_size": [
+    1632,
+    1232
+  ],
+  "marker_sizes_m": {
+    "0": 0.03,
+    "1": 0.014,
+    "2": 0.014,
+    "3": 0.014,
+    "4": 0.014
+  },
+  "K": [
+    [
+      1192.0920255031333,
+      0.0,
+      815.5
+    ],
+    [
+      0.0,
+      1192.0920255031333,
+      615.5
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "distortion": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "measured": {
+    "method": "cv2.calibrateCameraExtended, constrained pinhole: principal point fixed at image center, zero distortion, square pixels, one focal length",
+    "input": "square-tag corner observations in native pixels",
+    "views_used": 28,
+    "tag_ids": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "reprojection_rms_px": 0.3170770013220829,
+    "max_view_rms_px": 0.5460046018742196,
+    "std_fx_px": 0.0,
+    "std_fy_px": 54.803189570283855,
+    "std_cx_px": 0.0,
+    "std_cy_px": 0.0,
+    "std_distortion": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "source": {
+    "path": "simulation/results/jetson-camera-intrinsics.json",
+    "sha256": "d33ba552ecc2b80d101418a12790fa7982dc206a1c76cd9676c37a48eb75ffc7",
+    "schema": "finger-camera-intrinsics-1"
+  }
+}

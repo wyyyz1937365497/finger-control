@@ -1,27 +1,29 @@
-"""Persistent, one-axis ROS controller for the fixed-upstream finger bench."""
+"""Estimate and control one calibrated joint independently."""
 from __future__ import annotations
 
 import argparse
 from collections import deque
-import fcntl
 import heapq
 import json
-from math import degrees, isfinite, radians
+from math import copysign, degrees, isfinite, isnan, radians
 import os
 from pathlib import Path
 import signal
+import sys
 import time
 
 from apriltag_msgs.msg import AprilTagDetectionArray
+import cv2
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 import numpy as np
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
+from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import CameraInfo, Imu, JointState
 from std_msgs.msg import Bool, Float64, String
-from std_srvs.srv import Trigger
 
 from .single_joint_fusion import Calibration, HingeEKF, NS, wrap
 
@@ -29,64 +31,33 @@ MOTORS = "/finger/motors"
 JOINTS = ["J1", "J2", "J3", "J4"]
 LAG = 250_000_000
 TOLERANCE = radians(2.5)
-VISION_AGE = 1.25 * NS
+ESTIMATE_PERIOD = .02
 COMMAND_PERIOD = .05
-VIDEO_SETTLE_NS = 1_050_000_000
-DUAL_LOSS_S = .8
+POSE_LEASE = .35  # seconds; coordinated setpoints must be renewed by the pose node
+MOTION_VISION_AGE = .65 * NS
+GYRO_ANCHOR_AGE = 1.25 * NS
+OPTICAL_AGE = MOTION_VISION_AGE - LAG
+MODEL_STEP = .015  # rad of dead-reckoned lead beyond the firmware deadband
+MODEL_LIMIT = 2.6
+MODEL_DEADBAND = .02  # firmware JOINT_STOP_DEADBAND_RAD
+NAN = float("nan")
+
+GATE_MESSAGES = {
+    "motor_state": "motor state is stale or missing",
+    "no_estimate": "no fresh joint estimate",
+    "no_tag": "no AprilTag observation",
+    "tag_stale": "AprilTag observation is stale",
+    "fused_tag_stale": "fused estimate has no recent AprilTag update",
+    "disagreement": "estimate disagrees with AprilTag by more than 12 deg",
+    "optical_offset": "estimate is within tolerance but AprilTag is not within 5 deg of target",
+    "direction": "estimate and AprilTag disagree on the direction of travel",
+    "travel_margin": "no verified travel margin remains",
+    "model_limit": "motor model is saturated and cannot advance",
+}
 
 
 def stamp_ns(msg):
     return msg.header.stamp.sec * NS + msg.header.stamp.nanosec
-
-
-def extrapolate(angle, bias, stamp, rate, samples, now):
-    """Replay IMU samples newer than the delayed EKF state; never bridge a gap."""
-    if not samples or not -.05 * NS <= now - samples[-1][0] <= .14 * NS:
-        return None
-    for end, next_rate in samples:
-        if end <= stamp:
-            continue
-        dt = (end - stamp) / NS
-        if dt > .09:
-            return None
-        angle += ((rate + next_rate) / 2 - bias) * dt
-        stamp, rate = end, next_rate
-    return wrap(angle + (rate - bias) * max(0., min(.035, (now - stamp) / NS))), rate - bias
-
-
-def drive_step(angle, rate, target, direction, travel):
-    remaining = direction * wrap(target - angle)
-    if not travel[0] - radians(6) <= angle <= travel[1] + radians(6):
-        raise RuntimeError("joint pose outside verified travel")
-    coast = max(0., direction * rate) * .065
-    boundary = travel[1] if direction > 0 else travel[0]
-    if direction * (boundary - angle) <= coast + radians(.6):
-        return True, 0.
-    if remaining <= coast + radians(.7):
-        return True, 0.
-    return False, min(.13, max(.065, remaining / 1.5))
-
-
-def feedback_mode(imu, camera, now, lost_since):
-    if imu:
-        return "imu", None
-    if camera:
-        return "camera", None
-    lost_since = now if lost_since is None else lost_since
-    return ("stop" if now - lost_since >= DUAL_LOSS_S else "hold"), lost_since
-
-
-def target_reached(angle, optical, gravity, target, tolerance=TOLERANCE):
-    ekf_error, optical_error = abs(wrap(angle - target)), abs(wrap(optical - target))
-    vision_limit = max(radians(5), 1.25 * tolerance)
-    if gravity is None:
-        return (ekf_error <= tolerance and optical_error <= vision_limit
-                and abs(wrap(angle - optical)) <= vision_limit)
-    gravity_error = abs(wrap(gravity - target))
-    gravity_limit = max(radians(6), 1.5 * tolerance)
-    return (ekf_error <= tolerance and optical_error <= vision_limit and gravity_error <= gravity_limit
-            or optical_error <= tolerance and gravity_error <= tolerance
-            and abs(wrap(angle - optical)) <= vision_limit)
 
 
 class JointController(Node):
@@ -96,39 +67,37 @@ class JointController(Node):
         self.name = f"J{self.joint}"
         super().__init__(f"j{self.joint}_controller")
         self.travel = travel
-        self.goal = None
-        self.lease = None
-        self.stop_latched = False
+        self.target_rad = None
+        self.pose_deadline = None
+        self.pose_id = 0
+        self.direct_deadline = 0.
+        self.driving = False
+        self.blocked = None  # (command_id, gate) of the active goal's motion block
         self.next_clock_check = 0.
         self.cal = cal
         self.ekf = HingeEKF(float(cal.axis @ cal.child_bias))
         self.offset = None
         self.sequence = 0
         self.events = []
-        self.moving = False
-        self.gyro_tail = deque(maxlen=80)
-        self.parent_live = None
-        self.parent_bad_since = None
-        self.parent_level = True
         self.infos, self.frames = set(), {}
         self.state = deque(maxlen=80)
         self.flags = {}
         self.parent = None
         self.quiet_since = None
-        self.vision = None
         self.processed = 0
-        self.last_output = 0
         self.raw_vision = None
         self.inclination = None
         self.last_diagnostic = 0
-        self.block_vision_until = 0
+        self.parent_level = True
+        self.feedback = None
         topic = f"/finger/{self.name.lower()}"
         self.out = self.create_publisher(JointState, topic + "/estimate", 5)
         self.diagnostics = self.create_publisher(DiagnosticArray, topic + "/diagnostics", 5)
         self.result = self.create_publisher(String, topic + "/target_status", 10)
+        self.motor = (self.create_publisher(Float64, f"/finger/motor/{self.name}", 1)
+                      if self.travel is not None else None)
         self.create_subscription(Float64, topic + "/target_deg", self.on_target, 10)
-        self.arm = self.command = self.stop_service = None
-        self.needs_stop = False
+        self.create_subscription(JointState, "/finger/pose/setpoint", self.on_pose_target, 1)
         for i in self.cal.imu_links:
             self.create_subscription(Imu, f"/finger/imu/link{i}",
                                      lambda msg, i=i: self.on_imu(i, msg), qos_profile_sensor_data)
@@ -137,11 +106,15 @@ class JointController(Node):
         self.create_subscription(AprilTagDetectionArray, "/finger/tags", self.on_tags,
                                  qos_profile_sensor_data)
         self.create_subscription(JointState, MOTORS + "/state", self.on_state, qos_profile_sensor_data)
-        for key in ("armed", "fault"):
-            self.create_subscription(Bool, MOTORS + "/" + key,
-                                     lambda msg, key=key: self.flags.update({key: (time.monotonic(), msg.data)}),
-                                     qos_profile_sensor_data)
-        self.create_timer(.02, self.tick)
+        if self.motor is not None:
+            for key in ("armed", "fault"):
+                self.create_subscription(Bool, MOTORS + "/" + key,
+                                         lambda msg, key=key: self.on_flag(key, msg),
+                                         qos_profile_sensor_data)
+        steady = Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(ESTIMATE_PERIOD, self.tick, clock=steady)
+        if self.motor is not None:
+            self.create_timer(COMMAND_PERIOD, self.control, clock=steady)
 
     def on_state(self, msg):
         stamp, now = stamp_ns(msg), time.time_ns()
@@ -150,30 +123,91 @@ class JointController(Node):
             self.state.append((stamp, now, tuple(msg.position)))
 
     def on_target(self, msg):
-        target = msg.data
-        if self.stop_latched:
-            reason = "STOP was not confirmed; inspect hardware and restart the controller"
-        elif self.goal is not None:
-            reason = "a target is already active; wait for its terminal status"
-        elif self.travel is None:
+        if (self.pose_deadline is not None and self.pose_deadline > time.monotonic()
+                and not isnan(msg.data)):
+            self.status("rejected", msg.data if isfinite(msg.data) else None, "pose command active")
+            return
+        self.set_target(msg.data, leased=False)
+
+    def on_pose_target(self, msg):
+        command = stamp_ns(msg)
+        if command < self.pose_id or command <= 0 or msg.name != JOINTS or len(msg.position) != len(JOINTS):
+            return
+        target = msg.position[self.joint - 1]
+        if command == self.pose_id:
+            if self.pose_deadline is not None:
+                self.pose_deadline = time.monotonic() + POSE_LEASE
+            return
+        # A newly armed controller can receive the pose before its arm status.
+        if isfinite(target) and self.travel is not None and not self.motion_enabled():
+            return
+        self.pose_id = command
+        self.set_target(degrees(target), leased=True)
+
+    def set_target(self, target, *, leased):
+        if isnan(target):
+            was_active = self.target_rad is not None
+            self.pose_deadline = None
+            self.target_rad = None
+            self.blocked = None
+            self.release()
+            if not leased or was_active:
+                self.status("held", None, "axis released")
+            return
+        if self.travel is None:
             reason = "controller is read-only without independently verified travel"
         elif not isfinite(target) or not self.travel[0] <= radians(target) <= self.travel[1]:
             reason = "target is outside verified mechanical travel"
+        elif not self.motion_enabled():
+            reason = "motor is not armed or its status is stale"
         else:
-            self.goal = target
+            self.pose_deadline = time.monotonic() + POSE_LEASE if leased else None
+            self.direct_deadline = time.monotonic() + 20. if not leased else 0.
+            self.target_rad = radians(target)
+            self.blocked = None
             self.status("accepted", target)
             return
         self.status("rejected", target if isfinite(target) else None, reason)
 
-    def status(self, state, target, message="", obs=None):
+    def status(self, state, target, message="", *, command_id=None, estimate=None):
         result = {"joint": self.name, "state": state, "target_deg": target, "message": message}
-        if obs is not None:
-            result.update(ekf_deg=degrees(obs[0]), tag_deg=degrees(obs[1]),
-                          gravity_deg=(degrees(self.inclination)
-                                       if self.inclination is not None else None))
+        if state == "reached":
+            result.update(command_id=command_id, estimate_deg=degrees(estimate))
+        elif state in ("blocked", "resumed"):
+            result["command_id"] = command_id
+            if estimate is not None and isfinite(estimate):
+                result["estimate_deg"] = degrees(estimate)
         self.result.publish(String(data=json.dumps(result, allow_nan=False)))
         if state != "accepted":
             self.get_logger().info(json.dumps(result, allow_nan=False))
+
+    def active_id(self):
+        """Command ID of the current goal, matching the one reported on reached."""
+        return self.pose_id if self.pose_deadline is not None else None
+
+    def note_gate(self, gate, detail=None, *, estimate=None):
+        """Report one motion-gate transition for the active goal; None clears it."""
+        command_id = self.active_id()
+        previous = self.blocked
+        if gate is None:
+            if previous is None:
+                return
+            self.blocked = None
+            if previous[0] == command_id:
+                self.status("resumed", self.target_deg(), "motion gate cleared",
+                            command_id=command_id, estimate=estimate)
+            return
+        if previous == (command_id, gate):
+            return
+        self.blocked = (command_id, gate)
+        message = GATE_MESSAGES[gate]
+        if detail:
+            message = f"{message}: {detail}"
+        self.status("blocked", self.target_deg(), message,
+                    command_id=command_id, estimate=estimate)
+
+    def target_deg(self):
+        return degrees(self.target_rad) if self.target_rad is not None else None
 
     def clock_offset(self):
         now = time.time_ns()
@@ -186,40 +220,32 @@ class JointController(Node):
             return None
         return int(low)
 
-    def queue(self, stamp, kind, payload):
+    def current(self, stamp):
         now = time.time_ns()
-        if max(self.processed, now - .6 * NS) < stamp <= now + .05 * NS:
-            self.sequence += 1
-            heapq.heappush(self.events, (stamp, kind, self.sequence, payload))
+        return max(self.processed, now - .6 * NS) < stamp <= now + .05 * NS
+
+    def queue(self, stamp, kind, payload):
+        self.sequence += 1
+        heapq.heappush(self.events, (stamp, kind, self.sequence, payload))
 
     def on_imu(self, i, msg):
         if self.offset is None or msg.header.frame_id != f"link{i}_imu":
             return
+        stamp = stamp_ns(msg) + self.offset
+        if not self.current(stamp):
+            return
         w, a = msg.angular_velocity, msg.linear_acceleration
         gyro, accel = np.array([w.x, w.y, w.z]), np.array([a.x, a.y, a.z])
         if np.isfinite(gyro).all() and np.isfinite(accel).all():
-            stamp, now = stamp_ns(msg) + self.offset, time.time_ns()
-            if not max(self.processed, now - .6 * NS) < stamp <= now + .05 * NS:
-                return
-            if i == self.joint:
-                if not self.gyro_tail or stamp > self.gyro_tail[-1][0]:
-                    self.gyro_tail.append((stamp, float(self.cal.axis @ gyro)))
-            elif self.parent_live is None or stamp > self.parent_live[0]:
-                quiet = self.parent_quiet(accel, gyro)
-                self.parent_level = self.parent_at_zero(accel)
-                if quiet:
-                    self.parent_bad_since = None
-                elif self.parent_bad_since is None:
-                    self.parent_bad_since = stamp
-                self.parent_live = (stamp, self.parent_bad_since is None
-                                    or stamp - self.parent_bad_since < .12 * NS)
             self.queue(stamp, i, (gyro, accel))
 
     def on_info(self, msg):
         camera = self.cal.camera
+        key = stamp_ns(msg)
+        if not self.current(key):
+            return
         if (msg.header.frame_id == camera["frame_id"] and (msg.width, msg.height) ==
                 (camera["width"], camera["height"]) and np.allclose(msg.p, camera["p"], rtol=1e-6, atol=.001)):
-            key = stamp_ns(msg)
             self.infos.add(key)
             self.pair(key)
 
@@ -227,6 +253,8 @@ class JointController(Node):
         if msg.header.frame_id != self.cal.camera["frame_id"]:
             return
         key = stamp_ns(msg)
+        if not self.current(key):
+            return
         self.frames[key] = {det.id: [(p.x, p.y) for p in reversed(det.corners)]
                             for det in sorted(msg.detections, key=lambda d: d.decision_margin)
                             if det.id in self.cal.ids and det.hamming == 0 and det.decision_margin >= 20}
@@ -235,25 +263,35 @@ class JointController(Node):
     def pair(self, stamp):
         if stamp in self.infos and stamp in self.frames:
             self.infos.remove(stamp)
-            obs = self.cal.optical(self.frames.pop(stamp))
-            if obs is not None:
+            try:
+                obs = self.cal.optical(self.frames.pop(stamp))
+            except (cv2.error, ValueError, np.linalg.LinAlgError) as exc:
+                self.get_logger().warn(f"invalid tag observation: {exc}", throttle_duration_sec=2.)
+                return
+            if obs is not None and all(map(isfinite, obs)) and obs[1] > 0:
                 self.queue(stamp, 5, obs)
 
     def tick(self):
-        # Freeze the IMU clock mapping while moving. Between goals, recover
-        # from offset changes by dropping queued samples and re-anchoring.
-        if self.lease is None and time.monotonic() >= self.next_clock_check:
-            self.next_clock_check = time.monotonic() + 1.
+        target = time.time_ns() - LAG
+        if target < self.processed:
+            self.offset = self.raw_vision = self.parent = None
+            self.events.clear()
+            self.state.clear()
+            self.infos.clear()
+            self.frames.clear()
+            self.reset_gyro()
+            self.last_diagnostic = 0
+            self.next_clock_check = 0.
+        now = time.monotonic()
+        if now >= self.next_clock_check:
+            self.next_clock_check = now + 1.
             offset = self.clock_offset()
             if offset is not None and (self.offset is None or abs(offset - self.offset) > .025 * NS):
                 self.offset = offset
-                self.events.clear()
-                self.gyro_tail.clear()
-                self.parent_live = None
-                self.parent_bad_since = None
-                self.ekf = HingeEKF(float(self.cal.axis @ self.cal.child_bias))
-                self.parent = self.vision = self.quiet_since = self.inclination = None
-        target = time.time_ns() - LAG
+                self.events = [event for event in self.events if event[1] == 5]
+                heapq.heapify(self.events)
+                self.parent = None
+                self.reset_gyro()
         self.infos = {stamp for stamp in self.infos if stamp > target}
         self.frames = {stamp: frame for stamp, frame in self.frames.items() if stamp > target}
         while self.events and self.events[0][0] <= target:
@@ -261,11 +299,14 @@ class JointController(Node):
             if kind == self.joint - 1:
                 gyro, accel = payload
                 self.parent = (stamp, self.parent_quiet(accel, gyro))
+                if not self.parent[1] and self.ekf.t is not None:
+                    self.reset_gyro()
                 self.parent_level = self.parent_at_zero(accel)
             elif kind == self.joint:
                 gyro, accel = payload
-                if not (self.parent_ok(stamp) or self.moving):
-                    self.quiet_since = None
+                if not self.parent_ok(stamp):
+                    if self.ekf.t is not None:
+                        self.reset_gyro()
                     continue
                 rate = float(self.cal.axis @ gyro)
                 if not self.ekf.predict(stamp, rate):
@@ -283,34 +324,59 @@ class JointController(Node):
                                         if self.joint == 1 or self.parent_level else None)
             else:
                 self.raw_vision = (stamp, *payload)
-                if (not self.moving and stamp >= self.block_vision_until and self.parent_ok(stamp)
-                        and self.ekf.correct(stamp, *payload)):
-                    self.vision = (stamp, payload[0])
+                if self.parent_ok(stamp):
+                    self.ekf.correct(stamp, *payload)
         self.processed = target
+        self.feedback = self.estimate(target)
+        sample_stamp, angle, velocity, _ = self.feedback
+        msg = JointState(name=[self.name], position=[angle], velocity=[velocity])
+        msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(sample_stamp, NS)
+        msg.header.frame_id = "base"
+        self.out.publish(msg)
         if target - self.last_diagnostic >= NS // 8:
             self.publish_diagnostics(target)
             self.last_diagnostic = target
-        if not self.ekf.fresh(target) or not self.parent_ok(target) or self.ekf.t <= self.last_output:
-            return
-        msg = JointState()
-        msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(self.ekf.cursor, NS)
-        msg.header.frame_id = "base"
-        msg.name, msg.position = [self.name], [self.ekf.angle]
-        msg.velocity = [self.ekf.rate - self.ekf.bias]
-        self.out.publish(msg)
-        self.last_output = self.ekf.t
+
+    def reset_gyro(self):
+        self.ekf = HingeEKF(float(self.cal.axis @ self.cal.child_bias))
+        self.quiet_since = self.inclination = None
+
+    def estimate(self, stamp):
+        ekf = self.ekf
+        if (self.parent_ok(stamp) and ekf.fresh(stamp) and ekf.last_vision is not None
+                and stamp - ekf.last_vision <= GYRO_ANCHOR_AGE):
+            rate = ekf.rate - ekf.bias
+            # Project to the 50 Hz playout time without mutating the filter or
+            # integrating past the IMU freshness bound.
+            angle = wrap(ekf.angle + rate * (stamp - ekf.cursor) / NS)
+            return stamp, angle, rate, "fused"
+        if self.raw_vision is not None and 0 <= stamp - self.raw_vision[0] <= OPTICAL_AGE:
+            # Adjacent-tag twist is independent of upstream movement. The
+            # archived gyro calibration is not; don't propagate it in this case.
+            optical_stamp, angle, _ = self.raw_vision
+            return optical_stamp, angle, NAN, "optical"
+        return stamp, NAN, NAN, "unavailable"
 
     def publish_diagnostics(self, stamp):
         ekf = self.ekf
-        imu_ok = ekf.fresh(stamp) and self.parent_ok(stamp)
+        _, angle, _, source = self.feedback
         vision_age = None if ekf.last_vision is None else (stamp - ekf.last_vision) / NS
-        vision_ok = vision_age is not None and vision_age <= .65
         raw = self.raw_vision
         status = DiagnosticStatus(name=f"finger/{self.name} fusion", hardware_id=self.name)
-        status.level = DiagnosticStatus.OK if imu_ok and vision_ok else DiagnosticStatus.WARN
-        status.message = (ekf.status if imu_ok and vision_ok
-                          else "gyro prediction only" if imu_ok else "no valid estimate")
+        status.level = DiagnosticStatus.WARN
+        if source == "unavailable":
+            status.level = DiagnosticStatus.STALE
+            status.message = "no valid estimate"
+        elif source == "optical":
+            status.message = "optical only"
+        elif vision_age <= .65:
+            status.level = DiagnosticStatus.OK
+            status.message = ekf.status
+        else:
+            status.message = "gyro prediction only"
         values = {
+            "estimate_source": source,
+            "estimate_rad": angle if isfinite(angle) else None,
             "vision_stamp_ns": raw[0] if raw else None,
             "vision_rad": raw[1] if raw else None,
             "vision_sigma_rad": raw[2] if raw else None,
@@ -319,7 +385,7 @@ class JointController(Node):
             "axis_rate_rad_s": ekf.rate, "bias_rad_s": ekf.bias,
             "innovation_rad": ekf.innovation, "cov_angle_rad2": ekf.p00,
             "cov_angle_bias_rad2_s": ekf.p01, "cov_bias_rad2_s2": ekf.p11,
-            "gravity_check_rad": self.inclination if self.quiet_since is not None and imu_ok else None,
+            "gravity_check_rad": self.inclination if self.quiet_since is not None and source == "fused" else None,
         }
         status.values = [KeyValue(key=key, value=str(value)) for key, value in values.items() if value is not None]
         msg = DiagnosticArray(status=[status])
@@ -340,295 +406,125 @@ class JointController(Node):
         return (np.isfinite(norm) and norm > 0.
                 and self.cal.parent_gravity @ (accel / norm) > np.cos(radians(3)))
 
-    def spin(self, seconds, predicate=lambda: False):
-        end = time.monotonic() + seconds
-        while rclpy.ok() and (remaining := end - time.monotonic()) > 0:
-            rclpy.spin_once(self, timeout_sec=min(.01, remaining))
-            if predicate():
-                return True
-        return False
+    def on_flag(self, key, msg):
+        self.flags[key] = (time.monotonic(), msg.data)
+        if (key == "armed" and not msg.data) or (key == "fault" and msg.data):
+            self.clear_target()
 
-    def observation(self, after=0):
-        """Return a usable angle; degrade with warnings, never stop control."""
-        now = time.time_ns()
-        if self.ekf.angle is None:
-            return None
-        if not self.ekf.fresh(now - LAG):
-            self.get_logger().warn("stale IMU prediction; holding last estimate",
-                                   throttle_duration_sec=2.0)
-        if self.ekf.p00 > radians(8)**2:
-            self.get_logger().warn(
-                f"EKF angle sigma {degrees(self.ekf.p00 ** .5):.1f}°", throttle_duration_sec=2.0)
-        if self.vision is None or now - self.vision[0] > VISION_AGE:
-            self.get_logger().warn("AprilTag angle stale; using gyro estimate",
-                                   throttle_duration_sec=2.0)
-        if self.vision is not None and abs(wrap(self.ekf.angle - self.vision[1])) > radians(12):
-            self.get_logger().warn(
-                f"EKF/AprilTag disagree {degrees(wrap(self.ekf.angle - self.vision[1])):+.1f}°",
-                throttle_duration_sec=2.0)
-        return self.ekf.angle, (self.vision[1] if self.vision is not None else self.ekf.angle)
+    def clear_target(self, reason="motor disarmed, faulted or status timed out"):
+        self.pose_deadline = None
+        self.blocked = None
+        if self.target_rad is not None:
+            self.target_rad = None
+            self.release()
+            self.status("held", None, reason)
 
-    def flag_is(self, key, expected, after=None):
+    def flag_is(self, key, expected):
         row = self.flags.get(key)
-        return (row is not None and row[1] == expected and time.monotonic() - row[0] <= 2.
-                and (after is None or row[0] >= after))
+        return row is not None and row[1] == expected and time.monotonic() - row[0] <= 2.
 
-    def acquire_motors(self):
-        # Both joint nodes run on the same ROS host. DDS graph checks alone
-        # cannot arbitrate simultaneous goals before discovery has converged.
-        domain = self.context.get_domain_id()
-        path = f"/tmp/finger-motor-domain-{domain}.lock"
-        lease = os.open(path, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW, 0o644)
-        try:
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            os.close(lease)
-            raise RuntimeError("the shared motor interface is busy") from None
-        self.lease = lease
+    def motion_enabled(self):
+        return self.flag_is("armed", True) and self.flag_is("fault", False)
 
-    def release_motors(self):
-        if self.arm is not None:
-            self.destroy_publisher(self.arm)
-            self.destroy_publisher(self.command)
-            self.destroy_client(self.stop_service)
-            self.arm = self.command = self.stop_service = None
-        if self.lease is not None:
-            os.close(self.lease)
-            self.lease = None
+    def release(self):
+        if self.driving:
+            self.motor.publish(Float64(data=NAN))
+            self.driving = False
 
-    def exclusive(self):
-        return (self.count_publishers(MOTORS + "/command") == 1
-                and self.count_publishers("/finger/arm") == 1
-                and self.count_publishers(MOTORS + "/state") == 1
-                and self.arm.get_subscription_count() == self.command.get_subscription_count() == 1)
-
-    def enable_commands(self):
-        if not self.flag_is("armed", False) or not self.flag_is("fault", False):
-            raise RuntimeError("firmware must report disarmed and fault-free")
-        if self.count_publishers(MOTORS + "/command") or self.count_publishers("/finger/arm"):
-            raise RuntimeError("another command or ARM publisher exists")
-        self.arm = self.create_publisher(Bool, "/finger/arm", 1)
-        self.command = self.create_publisher(JointState, MOTORS + "/command", 1)
-        self.stop_service = self.create_client(Trigger, "/finger/stop")
-        if not self.spin(2., lambda: self.stop_service.service_is_ready()
-                         and self.arm.get_subscription_count() == self.command.get_subscription_count() == 1):
-            raise RuntimeError("ARM, command or STOP firmware endpoint unavailable")
-        if not self.exclusive():
-            raise RuntimeError("firmware command endpoints are not exclusive")
-
-    def stop(self):
-        now = time.monotonic()
-        acknowledged = False
-        for _ in range(3):
-            self.arm.publish(Bool(data=False))
-            future = (self.stop_service.call_async(Trigger.Request())
-                      if not acknowledged and self.stop_service.service_is_ready() else None)
-            self.spin(.65, lambda: (acknowledged and self.flag_is("armed", False, now))
-                      or (future is not None and future.done()))
-            if future is not None:
-                if future.done():
-                    acknowledged = bool(future.result().success)
-                else:
-                    self.stop_service.remove_pending_request(future)
-            if acknowledged and self.flag_is("armed", False, now):
-                self.needs_stop = False
-                return
-        if self.flag_is("armed", False, now):
-            self.get_logger().warn("STOP reply missing, but the board reports disarmed",
-                                   throttle_duration_sec=2.0)
-            self.needs_stop = False
+    def control(self):
+        """Apply a bounded model step towards the measured error; release at arrival."""
+        if self.target_rad is None:
             return
-        raise RuntimeError("STOP/disarm not confirmed")
-
-    def pulse_inputs(self):
-        now = time.time_ns()
-        offset = self.clock_offset() or self.offset
-        if offset is None:
-            return None, "no board clock yet"
-        if now - self.state[-1][1] > .5 * NS:
-            return None, "motor state is stale"
-        if self.observation() is None:
-            return None, "no fused angle yet"
-        return (now, offset, self.state[-1][2]), ""
-
-    def live_angle(self, now):
-        ekf = self.ekf
-        if not ekf.fresh(now - LAG):
-            return None
-        if (self.joint != 1 and (self.parent_live is None or not self.parent_live[1]
-                                 or not -.05 * NS <= now - self.parent_live[0] <= .14 * NS)):
-            return None
-        return extrapolate(ekf.angle, ekf.bias, ekf.cursor, ekf.rate, self.gyro_tail, now)
-
-    def drive(self, initial, reference, target, direction):
-        j = self.joint - 1
-        if self.observation() is None:
-            raise RuntimeError("no fused angle yet")
-        if not self.flag_is("fault", False) or not self.exclusive():
-            self.get_logger().warn("motor endpoint set is non-exclusive", throttle_duration_sec=2.)
-        try:
-            start = time.monotonic()
-            self.needs_stop = True
-            self.arm.publish(Bool(data=True))
-            if not self.spin(1.5, lambda: self.flag_is("armed", True, start)):
-                raise RuntimeError("ARM not confirmed")
-            inputs, reason = self.pulse_inputs()
-            if inputs is None:
-                self.spin(.30, lambda: self.pulse_inputs()[0] is not None)
-                inputs, reason = self.pulse_inputs()
-            if inputs is None:
-                raise RuntimeError(f"no safe command snapshot after ARM: {reason}")
-            anchor = inputs[2]
-            self.moving = True
-            deadline = time.monotonic() + 8.
-            lost_since, previous_mode = None, None
-            last_command, last_camera_stamp = None, None
-            while time.monotonic() < deadline:
-                iteration = time.monotonic()
-                now = time.time_ns()
-                live = self.live_angle(now)
-                camera = self.raw_vision
-                camera_ok = camera is not None and 0 <= now - camera[0] <= .55 * NS
-                mode, lost_since = feedback_mode(live is not None, camera_ok, iteration, lost_since)
-                if mode != previous_mode:
-                    self.get_logger().info(f"motion feedback: {mode}")
-                    previous_mode = mode
-                if mode == "stop":
-                    raise RuntimeError("IMU and AprilTag both unavailable for 0.8 s during drive")
-                offset = self.clock_offset() or self.offset
-                if offset is None:
-                    self.get_logger().warn("no board clock; holding", throttle_duration_sec=2.)
-                    self.spin(COMMAND_PERIOD)
-                    continue
-                if abs(offset - self.offset) > .12 * NS:
-                    self.offset = offset
-                    self.get_logger().warn("board clock re-anchored", throttle_duration_sec=2.)
-                faulty = self.flags.get("fault")
-                if faulty is not None and faulty[1]:
-                    raise RuntimeError("firmware fault")
-                if not self.flag_is("armed", True):
-                    self.arm.publish(Bool(data=True))
-                    self.get_logger().warn("ARM re-asserted", throttle_duration_sec=2.)
-                if not self.exclusive():
-                    self.get_logger().warn("motor endpoint set changed; continuing",
-                                           throttle_duration_sec=2.)
-                if now - self.state[-1][1] > .5 * NS:
-                    self.get_logger().warn("motor state stale; holding", throttle_duration_sec=2.)
-                    self.spin(COMMAND_PERIOD)
-                    continue
-                model = self.state[-1][2]
-                if any(abs(model[i] - anchor[i]) > .004 for i in range(4) if i != j):
-                    self.get_logger().warn("another modeled joint moved", throttle_duration_sec=2.)
-                if mode == "imu":
-                    angle, rate = live
-                    reached, lookahead = drive_step(wrap(angle + reference - initial),
-                                                     rate, target, direction, self.travel)
-                elif mode == "camera" and camera[0] != last_camera_stamp:
-                    # The H.264 receiver stamp is not the exposure time.
-                    # Near an edge/target, wait for a live gyro before
-                    # extending the setpoint; never drive on old video alone.
-                    last_camera_stamp = camera[0]
-                    distance = direction * wrap(target - camera[1])
-                    edge = self.travel[1] if direction > 0 else self.travel[0]
-                    lookahead = .055 if min(distance, direction * (edge - camera[1])) > radians(12) else 0.
-                    reached = False
-                else:
-                    reached, lookahead = False, 0.
-                if reached:
-                    break
-                if lookahead:
-                    last_command = model[j] + self.cal.forward_motor_sign * direction * lookahead
-                if last_command is not None:
-                    # During the grace interval keep the same finite target,
-                    # not a moving target advanced from every motor sample.
-                    msg = JointState()
-                    msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(now - offset - 4_000_000, NS)
-                    msg.name, msg.position = JOINTS, list(anchor)
-                    msg.position[j] = last_command
-                    self.command.publish(msg)
-                self.spin(max(0., COMMAND_PERIOD - (time.monotonic() - iteration)))
+        if self.pose_deadline is not None and time.monotonic() >= self.pose_deadline:
+            self.clear_target("pose target lease expired")
+            return
+        if self.pose_deadline is None and time.monotonic() >= self.direct_deadline:
+            self.clear_target("target timed out")
+            return
+        if not self.motion_enabled():
+            self.clear_target()
+            return
+        now_ns = time.time_ns()
+        if not self.state or now_ns - self.state[-1][1] > .2 * NS:
+            self.release()
+            self.note_gate("motor_state",
+                           estimate=None if self.feedback is None else self.feedback[1])
+            return
+        if self.feedback is None:
+            self.release()
+            self.note_gate("no_estimate")
+            return
+        stamp, angle, _, source = self.feedback
+        vision = self.raw_vision
+        estimate = angle if isfinite(angle) else None
+        if not isfinite(angle) or not 0 <= now_ns - stamp <= MOTION_VISION_AGE:
+            gate = ("no_estimate", None)
+        elif vision is None:
+            gate = ("no_tag", None)
+        elif not 0 <= now_ns - vision[0] <= MOTION_VISION_AGE:
+            gate = ("tag_stale", f"last observation {(now_ns - vision[0]) / NS:.2f} s old")
+        elif (source == "fused" and
+              (self.ekf.last_vision is None or now_ns - self.ekf.last_vision > MOTION_VISION_AGE)):
+            gate = ("fused_tag_stale", None)
+        elif abs(wrap(angle - vision[1])) > radians(12):
+            gate = ("disagreement", f"{degrees(abs(wrap(angle - vision[1]))):.1f} deg apart")
+        else:
+            gate = None
+        if gate is not None:
+            self.release()
+            self.note_gate(*gate, estimate=estimate)
+            return
+        error = self.target_rad - angle
+        lo, hi = self.travel
+        tag_error = self.target_rad - vision[1]
+        if abs(error) <= self.tolerance:
+            self.release()
+            if abs(tag_error) <= radians(5):
+                command_id = self.active_id()
+                target = degrees(self.target_rad)
+                self.target_rad = self.pose_deadline = None
+                self.blocked = None
+                self.status("reached", target, command_id=command_id, estimate=angle)
             else:
-                raise RuntimeError("continuous drive timed out before reaching target")
-        finally:
-            try:
-                self.stop()
-            finally:
-                self.moving = False
-                self.block_vision_until = time.time_ns() + VIDEO_SETTLE_NS
-        if not self.spin(3.8, lambda: self.observation(self.block_vision_until) is not None):
-            raise RuntimeError("no settled visual and IMU confirmation after STOP")
-        return self.observation(self.block_vision_until)
-
-    def move(self, obs, target):
-        deadline = time.monotonic() + 25.
-        for correction in range(40):
-            if time.monotonic() > deadline:
-                break
-            angle, optical = obs
-            gravity = self.inclination
-            self.get_logger().info(f"settled EKF {degrees(angle):+.2f}°, "
-                                   f"AprilTag {degrees(optical):+.2f}°, gravity "
-                                   f"{degrees(gravity):+.2f}°" if gravity is not None
-                                   else "settled gravity check unavailable")
-            if gravity is not None and abs(wrap(gravity - optical)) > radians(8):
-                raise RuntimeError("settled AprilTag and gravity do not agree")
-            # A settled error inside the accepted band is not a command to
-            # skip motion: a 10-degree step must still move. Only a gap at or
-            # below two degrees may be confirmed without commanding.
-            reference = optical if gravity is None else (optical + gravity) / 2
-            if ((correction > 0 or abs(wrap(target - reference)) <= radians(2))
-                    and target_reached(angle, optical, gravity, target, self.tolerance)):
-                if not self.flag_is("armed", False) or not self.flag_is("fault", False):
-                    raise RuntimeError("cannot confirm disarmed and fault-free at target")
-                return obs
-            # The absolute channels can differ from the EKF within the visual
-            # dead zone. Carry that settled offset into the short live leg.
-            error = wrap(target - reference)
-            direction = 1 if error > 0 else -1
-            self.get_logger().info(f"continuous {'FWD' if direction > 0 else 'REV'}: "
-                                   f"{degrees(reference):+.2f}° toward {degrees(target):+.2f}°")
-            obs = self.drive(angle, reference, target, direction)
-        raise RuntimeError("settled feedback is outside target tolerance after two drive legs")
+                self.note_gate("optical_offset",
+                               f"AprilTag {degrees(abs(tag_error)):.1f} deg from target",
+                               estimate=angle)
+            return
+        if error * tag_error < 0 and abs(tag_error) > self.tolerance:
+            self.release()
+            self.note_gate("direction",
+                           f"estimate {degrees(error):+.1f} deg, AprilTag "
+                           f"{degrees(tag_error):+.1f} deg from target",
+                           estimate=angle)
+            return
+        # Use both angles for the outward limit. No check depends on the old
+        # starting pose: a released axis may drift, and can always move inward.
+        margin = min(hi - angle, hi - vision[1]) if error > 0 else min(angle - lo, vision[1] - lo)
+        step = MODEL_STEP * max(0., min(1., margin / radians(6)))
+        if step <= 0:
+            self.release()
+            self.note_gate("travel_margin",
+                           f"estimate {degrees(error):+.1f} deg from target",
+                           estimate=angle)
+            return
+        model = self.state[-1][2][self.joint - 1]
+        lead = self.cal.forward_motor_sign * copysign(MODEL_DEADBAND + step, error)
+        target = max(-MODEL_LIMIT, min(MODEL_LIMIT, model + lead))
+        if (target - model) * lead <= 0:
+            self.release()
+            self.note_gate("model_limit", estimate=angle)
+            return
+        self.note_gate(None, estimate=angle)
+        self.driving = True
+        self.motor.publish(Float64(data=target))
 
     def run(self):
-        self.get_logger().info("waiting for target_deg (degrees, FWD positive)"
-                               if self.travel is not None else "read-only; verified travel not configured")
+        self.get_logger().info(
+            "one-shot per-joint feedback; publish /finger/%s/target_deg (degrees, FWD positive)"
+            % self.name.lower() if self.travel is not None else
+            "read-only; verified travel not configured")
         while rclpy.ok():
             rclpy.spin_once(self, timeout_sec=.1)
-            if self.goal is not None:
-                self.run_goal(self.goal)
-                self.goal = None
-
-    def run_goal(self, goal):
-        try:
-            # Wait without holding the motor lease so the idle clock mapping
-            # can settle after the node starts or reconnects.
-            if not self.spin(5., lambda: self.observation() is not None):
-                raise RuntimeError("no settled, agreeing AprilTag and IMU feedback")
-            self.acquire_motors()
-            obs = self.observation()
-            if obs is None:
-                raise RuntimeError("feedback expired before motor ownership")
-            self.enable_commands()
-            obs = self.observation()
-            if obs is None:
-                raise RuntimeError("feedback expired during command discovery")
-            self.status("moving", goal)
-            final = self.move(obs, radians(goal))
-            self.release_motors()
-            self.status("succeeded", goal, "inside target tolerance; firmware disarmed", final)
-        except (RuntimeError, OSError) as exc:
-            message = str(exc)
-            if self.needs_stop:
-                try:
-                    self.stop()
-                except RuntimeError as stop_error:
-                    self.stop_latched = True
-                    message += f"; {stop_error}"
-            self.status("failed", goal, message)
-        finally:
-            if not self.needs_stop:
-                self.release_motors()
 
 
 def main():
@@ -640,7 +536,7 @@ def main():
                    help="independently checked free travel; omitted means read-only")
     p.add_argument("--tolerance-deg", type=float, default=degrees(TOLERANCE),
                    help="settled target tolerance (default 2.5)")
-    args = p.parse_args()
+    args = p.parse_args(remove_ros_args(args=sys.argv)[1:])
     travel = args.verified_travel_deg
     tolerance = radians(args.tolerance_deg)
     if not 1. <= args.tolerance_deg <= 15. or not isfinite(tolerance):
@@ -658,20 +554,16 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGHUP, interrupt)
-    rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = JointController(cal, tuple(map(radians, travel)) if travel is not None else None, tolerance)
     try:
         node.run()
     except KeyboardInterrupt:
         pass
     finally:
-        try:
-            if node.needs_stop:
-                node.stop()
-        finally:
-            node.release_motors()
-            node.destroy_node()
-            rclpy.try_shutdown()
+        node.release()
+        node.destroy_node()
+        rclpy.try_shutdown()
     return 0
 
 

@@ -6,7 +6,7 @@ the Jetson publishes H.264-in-Matroska on ``tcpserversink 127.0.0.1:8081``
 PyAV.  It deliberately stays a CLI proof-of-path, not a generic camera
 interface: no threading, no latest-frame slot, no control coupling, no
 retry, no preview window (this workstation's OpenCV is headless; watch the
-stream with ffplay, see README).  It proves that BGR uint8 frames (ready
+stream with ffplay).  It proves that BGR uint8 frames (ready
 for later corner detection) arrive over the network, prints frame count /
 size / PTS and saves the last decoded frame as PNG.
 

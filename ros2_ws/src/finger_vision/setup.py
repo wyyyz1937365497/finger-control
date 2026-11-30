@@ -19,7 +19,6 @@ setup(
     entry_points={
         "console_scripts": [
             "camera_node = finger_vision.camera_node:main",
-            "aruco_node = finger_vision.aruco_node:main",
         ],
     },
 )

@@ -1,0 +1,199 @@
+{
+  "schema": "finger-control-calibration/1",
+  "version": "2026-11-30",
+  "tag_family": "36h11",
+  "camera_profile": {
+    "path": "camera-jetson-1632x1232.json",
+    "source": {
+      "path": "simulation/results/jetson-camera-intrinsics.json",
+      "sha256": "d33ba552ecc2b80d101418a12790fa7982dc206a1c76cd9676c37a48eb75ffc7",
+      "schema": "finger-camera-intrinsics-1"
+    }
+  },
+  "joints": {
+    "1": {
+      "zero": {
+        "path": "j1/zero.json",
+        "source": {
+          "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/zero-reference.json",
+          "sha256": "015b2239a1b47f759e5128a1f9bc80a4a80e29c0eff6cd0750fe3ab05c94db29",
+          "schema": "finger-ros-id0-zero-1",
+          "created_utc": "2026-11-29T15:02:20Z"
+        }
+      },
+      "trials": [
+        {
+          "path": "j1/pulse-fwd.json",
+          "source": {
+            "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/trials/recheck-j1-1.json",
+            "sha256": "fbf3be5a21e7ec94dec9915079e890da279b7ba748530e3b8c0d53da9c4b5ade",
+            "reference": "bounded_single_joint_pulse"
+          },
+          "command_sign": 1,
+          "samples": 70
+        },
+        {
+          "path": "j1/pulse-rev.json",
+          "source": {
+            "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/trials/recheck-j1--1.json",
+            "sha256": "d9e1add4f8c558b37d0ad3b8c8713ae05a2d71e5cb74273f9ac516ca154fb9cf",
+            "reference": "bounded_single_joint_pulse"
+          },
+          "command_sign": -1,
+          "samples": 91
+        }
+      ]
+    },
+    "2": {
+      "zero": {
+        "path": "j2/zero.json",
+        "source": {
+          "path": "simulation/results/physical-motion/j2-zero-20261130T032725Z.json",
+          "sha256": "9ed200afadd8d9c712329b65c770329e8bc77e1a10c5bd25586c574e7b64f902",
+          "schema": "finger-j2-zero/1",
+          "created_utc": "2026-11-30T03:27:32.326598+00:00"
+        }
+      },
+      "trials": [
+        {
+          "path": "j2/pulse-fwd.json",
+          "source": {
+            "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/trials/recheck-j2-1.json",
+            "sha256": "c26db93d1139022b29069cef1a87474f9f10a690cf8ee0282dc8a6c324157b2d",
+            "reference": "bounded_single_joint_pulse"
+          },
+          "command_sign": 1,
+          "samples": 90
+        },
+        {
+          "path": "j2/pulse-rev.json",
+          "source": {
+            "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/trials/recheck-j2--1.json",
+            "sha256": "7392cfc26294ebdb48c07e452786d7e3bed6f37ac7bd7f41671b16f2d8ba875b",
+            "reference": "bounded_single_joint_pulse"
+          },
+          "command_sign": -1,
+          "samples": 92
+        }
+      ]
+    },
+    "3": {
+      "zero": {
+        "path": "j3/zero.json",
+        "source": {
+          "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/zero-reference.json",
+          "sha256": "015b2239a1b47f759e5128a1f9bc80a4a80e29c0eff6cd0750fe3ab05c94db29",
+          "schema": "finger-ros-id0-zero-1",
+          "created_utc": "2026-11-29T15:02:20Z"
+        }
+      },
+      "trials": [
+        {
+          "path": "j3/pulse-fwd.json",
+          "source": {
+            "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/direct-trials/map-j3-1.json",
+            "sha256": "02e3bf3478e82debf619e8d48734a5b33a0c794e7c05047fbccf208b30829da5",
+            "reference": "bounded_single_joint_pulse"
+          },
+          "command_sign": 1,
+          "samples": 84
+        },
+        {
+          "path": "j3/pulse-rev.json",
+          "source": {
+            "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/direct-trials/map-j3--1.json",
+            "sha256": "dd0b72b061c2fe94591708cacbf9d3cc147f0ac88b95a70ee5ba7c543b386481",
+            "reference": "bounded_single_joint_pulse"
+          },
+          "command_sign": -1,
+          "samples": 97
+        }
+      ]
+    },
+    "4": {
+      "zero": {
+        "path": "j4/zero.json",
+        "source": {
+          "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/zero-reference.json",
+          "sha256": "015b2239a1b47f759e5128a1f9bc80a4a80e29c0eff6cd0750fe3ab05c94db29",
+          "schema": "finger-ros-id0-zero-1",
+          "created_utc": "2026-11-29T15:02:20Z"
+        }
+      },
+      "trials": [
+        {
+          "path": "j4/pulse-fwd.json",
+          "source": {
+            "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/direct-trials/j4-1.json",
+            "sha256": "c0adcab8c238333277e9049e528aa888159e6e5959559767f1dd3eda8d27a967",
+            "reference": "bounded_single_joint_pulse"
+          },
+          "command_sign": 1,
+          "samples": 89
+        },
+        {
+          "path": "j4/pulse-rev.json",
+          "source": {
+            "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/direct-trials/j4--1.json",
+            "sha256": "bcf80cbbad0a33e124edc27de7b429b53116d5b92ebec51eae7db534a894aeca",
+            "reference": "bounded_single_joint_pulse"
+          },
+          "command_sign": -1,
+          "samples": 97
+        },
+        {
+          "path": "j4/pulse-big-fwd.json",
+          "source": {
+            "path": "simulation/results/physical-motion/ros-apriltag-zero-20261129-150210/direct-trials/big-j4-1.json",
+            "sha256": "7deae9e1cc9460f5cad2cf07cb2d7ed0a81e763cde91d6e811c5ff0dc43d7595",
+            "reference": "bounded_single_joint_pulse"
+          },
+          "command_sign": 1,
+          "samples": 86
+        }
+      ]
+    }
+  },
+  "projection": {
+    "zero_fields": [
+      "reference",
+      "camera.p",
+      "camera.width",
+      "camera.height",
+      "camera.frame_id",
+      "imu.linkN.gyro_bias_sensor_rad_s",
+      "imu.linkN.gravity_sensor_m_s2",
+      "tags.ID.black_side_m",
+      "tags.ID.T_id0_from_tag"
+    ],
+    "j2_zero_fields": [
+      "reference",
+      "camera.p",
+      "camera.width",
+      "camera.height",
+      "camera.frame_id",
+      "imu.linkN.gyro_bias_rad_s",
+      "imu.linkN.gravity_m_s2",
+      "vision.black_side_m",
+      "vision.pose_hypotheses_by_reprojection[0].T_ID1_from_ID2"
+    ],
+    "pulse_fields": [
+      "reference",
+      "joint",
+      "command_sign",
+      "stop_ack",
+      "modeled_delta_rad",
+      "switch_ns",
+      "stop_ns",
+      "imu.linkJOINT.stamp_ns",
+      "imu.linkJOINT.gyro_rad_s"
+    ],
+    "pulse_gyro_window_ns": {
+      "start_offset": -650000000,
+      "stop_offset": 450000000,
+      "note": "same half-open window Calibration applies to the raw child gyro stream"
+    }
+  },
+  "source_root": "simulation/results/physical-motion",
+  "created_utc": "2026-11-30T09:52:17Z"
+}

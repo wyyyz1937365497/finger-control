@@ -33,7 +33,4 @@ calibrate = "python -m finger_sim.run --headless --calibrate --reference-pose-de
 identify-motors = "python -m finger_sim.run --headless --identify-motors --identify-only --reference-pose-deg 0 0 0 0 --plant-channel-joints 2 0 3 1 --plant-direction-signs -1 1 -1 1 --output results/identify-motors"
 demo-mapped = "python -m finger_sim.run --headless --identify-motors --calibrate --perturb-mounts --reference-pose-deg 0 0 0 0 --plant-channel-joints 2 0 3 1 --plant-direction-signs -1 1 -1 1 --output results/demo-mapped"
 view = "python -m finger_sim.run --viewer"
-imu-live = "python -m finger_sim.host.imu"
-imu-view = "python -m finger_sim.host.imu --viewer"
-imu-record = "python -m finger_sim.host.imu --seconds 15"
 test-scene = "python -m unittest discover -s tests -v"

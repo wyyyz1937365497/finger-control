@@ -2,7 +2,7 @@
 <package format="3">
   <name>finger_joints</name>
   <version>0.1.0</version>
-  <description>Hinge angles from adjacent AprilTags, fused with one gyro per link.</description>
+  <description>Serial-chain AprilTag reprojection and timestamped link IMU fusion.</description>
   <maintainer email="dev@example.com">finger</maintainer>
   <license>MIT</license>
   <exec_depend>rclpy</exec_depend>

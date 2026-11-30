@@ -10,12 +10,14 @@
 # 前台运行；必须经 ssh -tt 启动，Ctrl+C 才会送达远程 gst-launch（-e 发 EOS，mux 写收尾后退出）。
 # 不自动重启、不装依赖、不做任何电机控制。
 #
-# 用法: stream_jetson.sh [--test-pattern] [--max-resolution] [--port N]
-#   --test-pattern   用 videotestsrc(pattern=ball) 替代 CSI 相机
-#   --max-resolution 3264x2464@21（sensor-mode=0，IMX219 最大模式，20Mbps），测试图案同尺寸；
-#                    默认 1280x720@30（sensor-mode=4，4Mbps）。全链路无缩放元素与尺寸 caps，
-#                    分辨率不被支持时 gst-launch 如实报错退出，绝不静默降尺寸。
-#   --port N         tcpserversink 端口，默认 8081
+# 用法: stream_jetson.sh [--test-pattern] [--max-resolution|--half-resolution|--control-stream] [--udp-host IP] [--port N]
+#   --test-pattern    用 videotestsrc(pattern=ball) 替代 CSI 相机
+#   --max-resolution  3264x2464@21，IMX219 sensor-mode=0，20Mbps
+#   --half-resolution 同一 sensor-mode=0 的完整视野，经 NVMM 缩放到 1632x1232@21，6Mbps
+#   --control-stream  同一 1632x1232 视野，12 fps / 2 Mbps，限制每个客户端积压
+#   --udp-host IP     仅用于 --control-stream；在可信 LAN 上单播 RTP/H.264，丢帧不累积旧数据
+#   默认              1280x720@30，sensor-mode=4，4Mbps，不缩放
+#   --port N         TCP 监听端口，或 RTP 接收端口，默认 8081
 #
 # 环境变量: JETSON_SENSOR_ID（默认 0）。脚本始终显式指定 sensor-mode：
 #           不指定时 argus 会误选 720p@120 的模式 5，见 README 实测记录。
@@ -32,16 +34,25 @@ die() {
 MODE=camera
 PORT=8081
 MAX_RES=0
+CONTROL=0
+UDP_HOST=
 while [ $# -gt 0 ]; do
     case $1 in
         --test-pattern) MODE=test ;;
         --max-resolution) MAX_RES=1 ;;
+        --half-resolution) MAX_RES=2 ;;
+        --control-stream) MAX_RES=2; CONTROL=1 ;;
+        --udp-host)
+            [ $# -ge 2 ] || die "--udp-host 需要一个 LAN 接收主机地址"
+            UDP_HOST=$2
+            shift
+            ;;
         --port)
             [ $# -ge 2 ] || die "--port 需要一个数字参数"
             PORT=$2
             shift
             ;;
-        *) die "未知参数: $1（用法: $0 [--test-pattern] [--max-resolution] [--port N]）" ;;
+        *) die "未知参数: $1（用法见文件头）" ;;
     esac
     shift
 done
@@ -54,7 +65,7 @@ esac
 [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "端口超出 1..65535: $PORT"
 
 SENSOR_ID=${JETSON_SENSOR_ID:-0}
-if [ "$MAX_RES" = 1 ]; then
+if [ "$MAX_RES" != 0 ]; then
     SENSOR_MODE=0
     WIDTH=3264
     HEIGHT=2464
@@ -68,6 +79,22 @@ else
     FPS=30
     BITRATE=4000000
     IDRINTERVAL=30
+fi
+
+TCP_OPTIONS=()
+if [ "$CONTROL" = 1 ]; then
+    [ "$MAX_RES" = 2 ] || die "--control-stream 不能与 --max-resolution 混用"
+    FPS=12
+    IDRINTERVAL=6
+    TCP_OPTIONS=(buffers-soft-max=12 buffers-max=40 recover-policy=keyframe)
+fi
+
+OUTPUT_CAPS='video/x-raw(memory:NVMM),format=NV12'
+if [ "$MAX_RES" = 2 ]; then
+    OUTPUT_CAPS+=',width=1632,height=1232'
+    BITRATE=6000000
+    [ "$CONTROL" = 0 ] || BITRATE=2000000
+    echo "stream_jetson: NVMM 同视野缩放到 1632x1232"
 fi
 
 # 管线用 Bash 数组装配：每个元素独立成词，caps 单独引号，
@@ -88,17 +115,22 @@ else
     echo "stream_jetson: 相机模式 sensor-id=$SENSOR_ID sensor-mode=$SENSOR_MODE ${WIDTH}x${HEIGHT}@${FPS} ${BITRATE}bps"
 fi
 
-echo "stream_jetson: 请用 ssh -tt 启动本脚本，否则本地 Ctrl+C 杀不掉远程 gst-launch"
-echo "stream_jetson: 本机先建隧道: ssh -N -L 127.0.0.1:$PORT:127.0.0.1:$PORT wyyyz@<Jetson地址>"
-echo "stream_jetson: 接收: pixi run python -m finger_sim.jetson_camera --frames 60 --save /tmp/jetson-last-frame.png"
+if [ -n "$UDP_HOST" ]; then
+    [ "$CONTROL" = 1 ] || die "--udp-host 需要 --control-stream"
+    OUTPUT_CHAIN=(rtph264pay pt=96 mtu=1200 config-interval=-1 '!'
+                  udpsink "host=$UDP_HOST" "port=$PORT" sync=false async=false)
+    echo "stream_jetson: RTP/H.264 单播到 $UDP_HOST:$PORT"
+else
+    OUTPUT_CHAIN=(matroskamux streamable=true '!' tcpserversink host=127.0.0.1
+                  "port=$PORT" sync=false sync-method=next-keyframe "${TCP_OPTIONS[@]}")
+    echo "stream_jetson: 接收端通过 SSH 转发 Jetson 的 127.0.0.1:$PORT"
+fi
 
 # exec 让 SIGINT 直达 gst-launch（配合 ssh -tt）；-e 保证停止时发 EOS、Matroska 正常收尾。
-# nvvidconv 之后只有格式 caps（NV12/NVMM），不带宽高，全链路无缩放。
 exec gst-launch-1.0 -e \
     "${SOURCE_CHAIN[@]}" \
     '!' nvvidconv \
-    '!' 'video/x-raw(memory:NVMM),format=NV12' \
+    '!' "$OUTPUT_CAPS" \
     '!' nvv4l2h264enc "bitrate=$BITRATE" "idrinterval=$IDRINTERVAL" insert-sps-pps=true num-B-Frames=0 \
     '!' h264parse \
-    '!' matroskamux streamable=true \
-    '!' tcpserversink host=127.0.0.1 "port=$PORT" sync=false sync-method=next-keyframe
+    '!' "${OUTPUT_CHAIN[@]}"

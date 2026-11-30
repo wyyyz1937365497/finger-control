@@ -1,1 +1,1 @@
-"""CAD-based virtual finger; deliberately contains no hardware transport."""
+"""CAD-based virtual finger; deliberately contains no hardware control transport."""
