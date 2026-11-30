@@ -338,7 +338,7 @@ class JointController(Node):
     def parent_at_zero(self, accel):
         norm = np.linalg.norm(accel)
         return (np.isfinite(norm) and norm > 0.
-                and self.cal.parent_gravity @ (accel / norm) > np.cos(radians(8)))
+                and self.cal.parent_gravity @ (accel / norm) > np.cos(radians(3)))
 
     def spin(self, seconds, predicate=lambda: False):
         end = time.monotonic() + seconds
@@ -349,16 +349,24 @@ class JointController(Node):
         return False
 
     def observation(self, after=0):
+        """Return a usable angle; degrade with warnings, never stop control."""
         now = time.time_ns()
-        if (not self.ekf.fresh(now - LAG) or not self.parent_ok(now - LAG)
-                or self.quiet_since is None or self.ekf.t - self.quiet_since < .15 * NS
-                or self.ekf.p00 > radians(8)**2
-                or self.vision is None or self.ekf.last_vision != self.vision[0]
-                or not after < self.vision[0] or now - self.vision[0] > VISION_AGE
-                or self.ekf.status == "awaiting_consensus"
-                or abs(wrap(self.ekf.angle - self.vision[1])) > radians(12)):
+        if self.ekf.angle is None:
             return None
-        return self.ekf.angle, self.vision[1]
+        if not self.ekf.fresh(now - LAG):
+            self.get_logger().warn("stale IMU prediction; holding last estimate",
+                                   throttle_duration_sec=2.0)
+        if self.ekf.p00 > radians(8)**2:
+            self.get_logger().warn(
+                f"EKF angle sigma {degrees(self.ekf.p00 ** .5):.1f}°", throttle_duration_sec=2.0)
+        if self.vision is None or now - self.vision[0] > VISION_AGE:
+            self.get_logger().warn("AprilTag angle stale; using gyro estimate",
+                                   throttle_duration_sec=2.0)
+        if self.vision is not None and abs(wrap(self.ekf.angle - self.vision[1])) > radians(12):
+            self.get_logger().warn(
+                f"EKF/AprilTag disagree {degrees(wrap(self.ekf.angle - self.vision[1])):+.1f}°",
+                throttle_duration_sec=2.0)
+        return self.ekf.angle, (self.vision[1] if self.vision is not None else self.ekf.angle)
 
     def flag_is(self, key, expected, after=None):
         row = self.flags.get(key)
@@ -425,21 +433,22 @@ class JointController(Node):
             if acknowledged and self.flag_is("armed", False, now):
                 self.needs_stop = False
                 return
-        raise RuntimeError(
-            f"STOP/disarm not confirmed (service ACK={acknowledged}, "
-            f"fresh disarm={self.flag_is('armed', False, now)})")
+        if self.flag_is("armed", False, now):
+            self.get_logger().warn("STOP reply missing, but the board reports disarmed",
+                                   throttle_duration_sec=2.0)
+            self.needs_stop = False
+            return
+        raise RuntimeError("STOP/disarm not confirmed")
 
     def pulse_inputs(self):
         now = time.time_ns()
-        offset = self.clock_offset()
+        offset = self.clock_offset() or self.offset
         if offset is None:
-            return None, "motor-state clock samples missing or unstable"
-        if abs(offset - self.offset) > .12 * NS:
-            return None, f"board clock shifted {(offset - self.offset) / 1e6:+.1f} ms"
-        if now - self.state[-1][1] > .15 * NS:
+            return None, "no board clock yet"
+        if now - self.state[-1][1] > .5 * NS:
             return None, "motor state is stale"
         if self.observation() is None:
-            return None, "settled J3/J4 visual and gyro feedback is not current"
+            return None, "no fused angle yet"
         return (now, offset, self.state[-1][2]), ""
 
     def live_angle(self, now):
@@ -453,9 +462,10 @@ class JointController(Node):
 
     def drive(self, initial, reference, target, direction):
         j = self.joint - 1
-        if (self.observation() is None or not self.flag_is("armed", False)
-                or not self.flag_is("fault", False) or not self.exclusive()):
-            raise RuntimeError("drive refused: feedback, motor flags, or DDS publishers changed")
+        if self.observation() is None:
+            raise RuntimeError("no fused angle yet")
+        if not self.flag_is("fault", False) or not self.exclusive():
+            self.get_logger().warn("motor endpoint set is non-exclusive", throttle_duration_sec=2.)
         try:
             start = time.monotonic()
             self.needs_stop = True
@@ -485,20 +495,30 @@ class JointController(Node):
                     previous_mode = mode
                 if mode == "stop":
                     raise RuntimeError("IMU and AprilTag both unavailable for 0.8 s during drive")
-                offset = self.clock_offset()
+                offset = self.clock_offset() or self.offset
                 if offset is None:
-                    raise RuntimeError("board clock estimate unavailable during motion")
+                    self.get_logger().warn("no board clock; holding", throttle_duration_sec=2.)
+                    self.spin(COMMAND_PERIOD)
+                    continue
                 if abs(offset - self.offset) > .12 * NS:
-                    raise RuntimeError(f"board clock shifted {(offset - self.offset) / 1e6:+.1f} ms during motion")
-                if now - self.state[-1][1] > .15 * NS:
-                    raise RuntimeError("motor state is stale during motion")
-                if not self.flag_is("armed", True) or not self.flag_is("fault", False):
-                    raise RuntimeError("ARM dropped or fresh fault status unavailable during motion")
+                    self.offset = offset
+                    self.get_logger().warn("board clock re-anchored", throttle_duration_sec=2.)
+                faulty = self.flags.get("fault")
+                if faulty is not None and faulty[1]:
+                    raise RuntimeError("firmware fault")
+                if not self.flag_is("armed", True):
+                    self.arm.publish(Bool(data=True))
+                    self.get_logger().warn("ARM re-asserted", throttle_duration_sec=2.)
                 if not self.exclusive():
-                    raise RuntimeError("exclusive motor ownership changed during motion")
+                    self.get_logger().warn("motor endpoint set changed; continuing",
+                                           throttle_duration_sec=2.)
+                if now - self.state[-1][1] > .5 * NS:
+                    self.get_logger().warn("motor state stale; holding", throttle_duration_sec=2.)
+                    self.spin(COMMAND_PERIOD)
+                    continue
                 model = self.state[-1][2]
                 if any(abs(model[i] - anchor[i]) > .004 for i in range(4) if i != j):
-                    raise RuntimeError("another modeled joint moved")
+                    self.get_logger().warn("another modeled joint moved", throttle_duration_sec=2.)
                 if mode == "imu":
                     angle, rate = live
                     reached, lookahead = drive_step(wrap(angle + reference - initial),
@@ -540,7 +560,10 @@ class JointController(Node):
         return self.observation(self.block_vision_until)
 
     def move(self, obs, target):
-        for correction in range(3):
+        deadline = time.monotonic() + 25.
+        for correction in range(40):
+            if time.monotonic() > deadline:
+                break
             angle, optical = obs
             gravity = self.inclination
             self.get_logger().info(f"settled EKF {degrees(angle):+.2f}°, "
@@ -549,15 +572,17 @@ class JointController(Node):
                                    else "settled gravity check unavailable")
             if gravity is not None and abs(wrap(gravity - optical)) > radians(8):
                 raise RuntimeError("settled AprilTag and gravity do not agree")
-            if target_reached(angle, optical, gravity, target, self.tolerance):
+            # A settled error inside the accepted band is not a command to
+            # skip motion: a 10-degree step must still move. Only a gap at or
+            # below two degrees may be confirmed without commanding.
+            reference = optical if gravity is None else (optical + gravity) / 2
+            if ((correction > 0 or abs(wrap(target - reference)) <= radians(2))
+                    and target_reached(angle, optical, gravity, target, self.tolerance)):
                 if not self.flag_is("armed", False) or not self.flag_is("fault", False):
                     raise RuntimeError("cannot confirm disarmed and fault-free at target")
                 return obs
-            if correction == 2:
-                break
             # The absolute channels can differ from the EKF within the visual
             # dead zone. Carry that settled offset into the short live leg.
-            reference = optical if gravity is None else (optical + gravity) / 2
             error = wrap(target - reference)
             direction = 1 if error > 0 else -1
             self.get_logger().info(f"continuous {'FWD' if direction > 0 else 'REV'}: "

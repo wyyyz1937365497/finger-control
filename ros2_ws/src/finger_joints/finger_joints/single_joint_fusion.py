@@ -139,12 +139,13 @@ class Calibration:
         # polarity: M4 (J1) and M1 (J2) are negative forward, M3/M2 positive.
         self.forward_motor_sign = -1 if joint in (1, 2) else 1
         imu = zero["imu"]
+        links = (joint,) if joint == 1 else (joint - 1, joint)
         if joint == 2:
-            bias = {i: vector(imu[f"link{i}"]["gyro_bias_rad_s"]) for i in self.ids}
-            gravity = {i: vector(imu[f"link{i}"]["gravity_m_s2"]) for i in self.ids}
+            bias = {i: vector(imu[f"link{i}"]["gyro_bias_rad_s"]) for i in links}
+            gravity = {i: vector(imu[f"link{i}"]["gravity_m_s2"]) for i in links}
         else:
-            bias = {i: vector(imu[f"link{i}"]["gyro_bias_sensor_rad_s"]) for i in self.ids}
-            gravity = {i: vector(imu[f"link{i}"]["gravity_sensor_m_s2"]) for i in self.ids}
+            bias = {i: vector(imu[f"link{i}"]["gyro_bias_sensor_rad_s"]) for i in links}
+            gravity = {i: vector(imu[f"link{i}"]["gravity_sensor_m_s2"]) for i in links}
         self.child_bias = bias[joint]
         gc = gravity[joint]
         if joint != 1:
@@ -203,6 +204,9 @@ class Calibration:
         # J2's relative tilt reaches about 32 degrees at its verified forward
         # limit, so its twist gate is wider; the other hinges stay at 26.
         self.tilt_limit = radians(40) if joint == 2 else radians(26)
+        # J2's nearly coplanar tags leave two twist branches about 10 degrees
+        # apart at some poses; this is the resolution the rig already accepts.
+        self.spread_limit = radians(14) if joint == 2 else radians(10)
         quad = np.array([[-1., 1., 0.], [1., 1., 0.], [1., -1., 0.], [-1., -1., 0.]])
         self.objects = [quad * sizes[i] / 2 for i in self.ids]
 
@@ -250,7 +254,7 @@ class Calibration:
                 r = r3.T @ r4 @ self.relative_zero.T
                 axial = a @ r @ a
                 tilt = float(np.arccos(np.clip(axial, -1., 1.)))
-                if tilt <= radians(26):
+                if tilt <= self.tilt_limit:
                     skew = (r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1])
                     angle = atan2(a @ skew, np.trace(r) - axial)
                     candidates.append((e3 + e4 + tilt, angle, tilt, max(e3, e4)))
@@ -259,7 +263,7 @@ class Calibration:
         candidates.sort()
         score, angle, tilt, reprojection = candidates[0]
         spread = max(abs(wrap(a - angle)) for s, a, _, _ in candidates if s <= score + .20)
-        if spread > radians(10):
+        if spread > self.spread_limit:
             return None
         size = min(sqrt(abs(cv2.contourArea(np.asarray(corners[i], dtype=np.float32)))) for i in self.ids)
         return angle, radians(1.5) + (1 + reprojection) / size + spread / 2 + tilt / 6
