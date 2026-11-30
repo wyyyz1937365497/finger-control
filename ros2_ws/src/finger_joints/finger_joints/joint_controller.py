@@ -76,17 +76,23 @@ def feedback_mode(imu, camera, now, lost_since):
     return ("stop" if now - lost_since >= DUAL_LOSS_S else "hold"), lost_since
 
 
-def target_reached(angle, optical, gravity, target):
-    ekf_error, optical_error, gravity_error = (
-        abs(wrap(value - target)) for value in (angle, optical, gravity))
-    return (ekf_error <= TOLERANCE and optical_error <= radians(5) and gravity_error <= radians(6)
-            or optical_error <= TOLERANCE and gravity_error <= TOLERANCE
-            and abs(wrap(angle - optical)) <= radians(5))
+def target_reached(angle, optical, gravity, target, tolerance=TOLERANCE):
+    ekf_error, optical_error = abs(wrap(angle - target)), abs(wrap(optical - target))
+    vision_limit = max(radians(5), 1.25 * tolerance)
+    if gravity is None:
+        return (ekf_error <= tolerance and optical_error <= vision_limit
+                and abs(wrap(angle - optical)) <= vision_limit)
+    gravity_error = abs(wrap(gravity - target))
+    gravity_limit = max(radians(6), 1.5 * tolerance)
+    return (ekf_error <= tolerance and optical_error <= vision_limit and gravity_error <= gravity_limit
+            or optical_error <= tolerance and gravity_error <= tolerance
+            and abs(wrap(angle - optical)) <= vision_limit)
 
 
 class JointController(Node):
-    def __init__(self, cal, travel):
+    def __init__(self, cal, travel, tolerance=TOLERANCE):
         self.joint = cal.joint
+        self.tolerance = tolerance
         self.name = f"J{self.joint}"
         super().__init__(f"j{self.joint}_controller")
         self.travel = travel
@@ -103,6 +109,7 @@ class JointController(Node):
         self.gyro_tail = deque(maxlen=80)
         self.parent_live = None
         self.parent_bad_since = None
+        self.parent_level = True
         self.infos, self.frames = set(), {}
         self.state = deque(maxlen=80)
         self.flags = {}
@@ -162,7 +169,8 @@ class JointController(Node):
         result = {"joint": self.name, "state": state, "target_deg": target, "message": message}
         if obs is not None:
             result.update(ekf_deg=degrees(obs[0]), tag_deg=degrees(obs[1]),
-                          gravity_deg=degrees(self.inclination))
+                          gravity_deg=(degrees(self.inclination)
+                                       if self.inclination is not None else None))
         self.result.publish(String(data=json.dumps(result, allow_nan=False)))
         if state != "accepted":
             self.get_logger().info(json.dumps(result, allow_nan=False))
@@ -174,7 +182,7 @@ class JointController(Node):
             return None
         offsets = [recv - stamp for stamp, recv in recent]
         low, high = np.quantile(offsets, [.1, .9])
-        if high - low > .06 * NS or abs(low) > 3 * NS:
+        if high - low > .15 * NS or abs(low) > 3 * NS:
             return None
         return int(low)
 
@@ -197,10 +205,8 @@ class JointController(Node):
                 if not self.gyro_tail or stamp > self.gyro_tail[-1][0]:
                     self.gyro_tail.append((stamp, float(self.cal.axis @ gyro)))
             elif self.parent_live is None or stamp > self.parent_live[0]:
-                norm = np.linalg.norm(accel)
-                quiet = (.85 * 9.81 < norm < 1.15 * 9.81
-                         and self.cal.parent_gravity @ (accel / norm) > np.cos(radians(12))
-                         and np.linalg.norm(gyro - self.cal.parent_bias) < .12)
+                quiet = self.parent_quiet(accel, gyro)
+                self.parent_level = self.parent_at_zero(accel)
                 if quiet:
                     self.parent_bad_since = None
                 elif self.parent_bad_since is None:
@@ -254,10 +260,8 @@ class JointController(Node):
             stamp, kind, _, payload = heapq.heappop(self.events)
             if kind == self.joint - 1:
                 gyro, accel = payload
-                norm = np.linalg.norm(accel)
-                self.parent = (stamp, .85 * 9.81 < norm < 1.15 * 9.81
-                               and self.cal.parent_gravity @ (accel / norm) > np.cos(radians(12))
-                               and np.linalg.norm(gyro - self.cal.parent_bias) < .12)
+                self.parent = (stamp, self.parent_quiet(accel, gyro))
+                self.parent_level = self.parent_at_zero(accel)
             elif kind == self.joint:
                 gyro, accel = payload
                 if not (self.parent_ok(stamp) or self.moving):
@@ -272,7 +276,11 @@ class JointController(Node):
                 if self.quiet_since is None:
                     self.quiet_since = stamp
                 if stamp - self.quiet_since >= .14 * NS:
-                    self.inclination = self.cal.inclination(accel)  # independent check, never fused
+                    # The child inclination includes upstream rotation about
+                    # parallel axes. It is only an absolute joint check while
+                    # the parent sits at its zero orientation.
+                    self.inclination = (self.cal.inclination(accel)
+                                        if self.joint == 1 or self.parent_level else None)
             else:
                 self.raw_vision = (stamp, *payload)
                 if (not self.moving and stamp >= self.block_vision_until and self.parent_ok(stamp)
@@ -321,6 +329,16 @@ class JointController(Node):
     def parent_ok(self, stamp):
         return (self.joint == 1 or self.parent is not None and self.parent[1]
                 and 0 <= stamp - self.parent[0] <= .08 * NS)
+
+    def parent_quiet(self, accel, gyro):
+        norm = np.linalg.norm(accel)
+        return (np.isfinite(norm) and .85 * 9.81 < norm < 1.15 * 9.81
+                and np.linalg.norm(gyro - self.cal.parent_bias) < .12)
+
+    def parent_at_zero(self, accel):
+        norm = np.linalg.norm(accel)
+        return (np.isfinite(norm) and norm > 0.
+                and self.cal.parent_gravity @ (accel / norm) > np.cos(radians(8)))
 
     def spin(self, seconds, predicate=lambda: False):
         end = time.monotonic() + seconds
@@ -416,7 +434,7 @@ class JointController(Node):
         offset = self.clock_offset()
         if offset is None:
             return None, "motor-state clock samples missing or unstable"
-        if abs(offset - self.offset) > .035 * NS:
+        if abs(offset - self.offset) > .12 * NS:
             return None, f"board clock shifted {(offset - self.offset) / 1e6:+.1f} ms"
         if now - self.state[-1][1] > .15 * NS:
             return None, "motor state is stale"
@@ -470,7 +488,7 @@ class JointController(Node):
                 offset = self.clock_offset()
                 if offset is None:
                     raise RuntimeError("board clock estimate unavailable during motion")
-                if abs(offset - self.offset) > .035 * NS:
+                if abs(offset - self.offset) > .12 * NS:
                     raise RuntimeError(f"board clock shifted {(offset - self.offset) / 1e6:+.1f} ms during motion")
                 if now - self.state[-1][1] > .15 * NS:
                     raise RuntimeError("motor state is stale during motion")
@@ -517,8 +535,7 @@ class JointController(Node):
             finally:
                 self.moving = False
                 self.block_vision_until = time.time_ns() + VIDEO_SETTLE_NS
-        if not self.spin(3.8, lambda: self.observation(self.block_vision_until) is not None
-                         and self.inclination is not None):
+        if not self.spin(3.8, lambda: self.observation(self.block_vision_until) is not None):
             raise RuntimeError("no settled visual and IMU confirmation after STOP")
         return self.observation(self.block_vision_until)
 
@@ -530,9 +547,9 @@ class JointController(Node):
                                    f"AprilTag {degrees(optical):+.2f}°, gravity "
                                    f"{degrees(gravity):+.2f}°" if gravity is not None
                                    else "settled gravity check unavailable")
-            if gravity is None or abs(wrap(gravity - optical)) > radians(8):
+            if gravity is not None and abs(wrap(gravity - optical)) > radians(8):
                 raise RuntimeError("settled AprilTag and gravity do not agree")
-            if target_reached(angle, optical, gravity, target):
+            if target_reached(angle, optical, gravity, target, self.tolerance):
                 if not self.flag_is("armed", False) or not self.flag_is("fault", False):
                     raise RuntimeError("cannot confirm disarmed and fault-free at target")
                 return obs
@@ -540,7 +557,7 @@ class JointController(Node):
                 break
             # The absolute channels can differ from the EKF within the visual
             # dead zone. Carry that settled offset into the short live leg.
-            reference = (optical + gravity) / 2
+            reference = optical if gravity is None else (optical + gravity) / 2
             error = wrap(target - reference)
             direction = 1 if error > 0 else -1
             self.get_logger().info(f"continuous {'FWD' if direction > 0 else 'REV'}: "
@@ -596,8 +613,13 @@ def main():
     p.add_argument("--trial", type=Path, action="append", required=True, help="signed pulse record; repeat")
     p.add_argument("--verified-travel-deg", type=float, nargs=2, metavar=("LOW", "HIGH"),
                    help="independently checked free travel; omitted means read-only")
+    p.add_argument("--tolerance-deg", type=float, default=degrees(TOLERANCE),
+                   help="settled target tolerance (default 2.5)")
     args = p.parse_args()
     travel = args.verified_travel_deg
+    tolerance = radians(args.tolerance_deg)
+    if not 1. <= args.tolerance_deg <= 15. or not isfinite(tolerance):
+        p.error("tolerance-deg must be between 1 and 15")
     if travel is not None:
         if os.getenv("RMW_IMPLEMENTATION") != "rmw_fastrtps_cpp":
             p.error("motor control needs Fast DDS for the firmware's STOP service")
@@ -612,7 +634,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGHUP, interrupt)
     rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
-    node = JointController(cal, tuple(map(radians, travel)) if travel is not None else None)
+    node = JointController(cal, tuple(map(radians, travel)) if travel is not None else None, tolerance)
     try:
         node.run()
     except KeyboardInterrupt:

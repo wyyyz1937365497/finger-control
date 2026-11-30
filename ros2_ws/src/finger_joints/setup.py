@@ -20,6 +20,7 @@ setup(
         "console_scripts": [
             "joint_estimator = finger_joints.joint_estimator:main",
             "joint_controller = finger_joints.joint_controller:main",
+            "pose_controller = finger_joints.pose_controller:main",
         ],
     },
 )
