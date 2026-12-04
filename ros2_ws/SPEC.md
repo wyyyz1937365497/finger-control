@@ -160,13 +160,19 @@ are best effort.
 `control.launch.py` supervises one pose target router and four independent
 joint nodes on real hardware. Each joint publishes a `JointState` every 20 ms
 (`NaN` when unavailable) and, when verified travel is configured, runs a 20 Hz
-feedback loop that takes one bounded model step from fresh agreeing feedback.
-The router accepts one group of four absolute FWD-positive degree targets,
-validates each finite value against that axis's configured travel, and routes
-one stamped `JointState` setpoint to the four joint nodes, renewed at 20 Hz
-while the group is active. A valid group goal received while the firmware
-reports disarmed queues for at most about 3 s, publishes one `true` on
-`/finger/arm` once a subscriber is matched, reports `arming`, and dispatches
+one-way feedback loop: it locks its initial travel direction from fresh agreeing
+feedback, takes bounded model steps only in that direction, and immediately
+releases the motor upon reaching tolerance or crossing past the target without
+reversing or holding. The router accepts one group of four absolute FWD-positive
+degree targets, validates each finite value against that axis's configured
+travel, and dispatches the requested axes sequentially in `J1 → J2 → J3 → J4`
+order on `/finger/pose/setpoint` under one stamped command ID (publishing a
+finite target only for the currently active axis and `NaN` for all others,
+renewed at 20 Hz). Advancing to the next requested axis requires the active axis
+to report `reached` with the current command ID; a timeout or interruption ends
+the entire pose without starting later axes. A valid group goal received while
+the firmware reports disarmed queues for at most about 3 s, publishes one `true`
+on `/finger/arm` once a subscriber is matched, reports `arming`, and dispatches
 only after a fresh subsequent armed-true/fault-false status. Invalid, all-NaN,
 read-only or faulted goals never arm. Manual STOP, an all-NaN release or
 expiry drops the pending goal. Completion requires every requested axis to

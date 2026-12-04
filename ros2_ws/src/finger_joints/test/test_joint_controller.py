@@ -159,13 +159,18 @@ class JointControllerTest(unittest.TestCase):
                       if any(isfinite(value) for value in message.position))
                  for sink in sinks]
         self.assertEqual(len({stamp_ns(message) for message in first}), 1)
-        for index, value in enumerate((10., 5., 20., 20.)):
-            for message in first:
-                self.assertAlmostEqual(message.position[index], radians(value))
+        self.assertEqual(accepted['active_joint'], 'J1')
+        self.assertEqual(accepted['results']['J1']['state'], 'tracking')
+        for queued in ('J2', 'J3', 'J4'):
+            self.assertEqual(accepted['results'][queued]['state'], 'queued')
+        for message in first:
+            self.assertAlmostEqual(message.position[0], radians(10.))
+            self.assertTrue(all(isnan(v) for v in message.position[1:]))
         self.assertEqual(arms, [True])
-        self.assertTrue(all(stamp_ns(message) == stamp_ns(first[0])
-                            and list(message.position) == list(first[0].position)
-                            for message in self.finite_setpoints(sinks)))
+        for message in self.finite_setpoints(sinks):
+            self.assertEqual(stamp_ns(message), stamp_ns(first[0]))
+            self.assertAlmostEqual(message.position[0], radians(10.))
+            self.assertTrue(all(isnan(v) for v in message.position[1:]))
 
     def test_read_only_group_target_does_not_arm(self):
         controller, target, statuses, arms, sinks = self.pose_setup([None] * 4)
@@ -488,12 +493,15 @@ class JointControllerTest(unittest.TestCase):
         for message in first:
             self.assertEqual(list(message.name), ['J1', 'J2', 'J3', 'J4'])
             self.assertAlmostEqual(message.position[0], radians(10.))
-            self.assertTrue(isnan(message.position[1]))
-            self.assertAlmostEqual(message.position[2], radians(30.))
-            self.assertAlmostEqual(message.position[3], radians(20.))
+            self.assertTrue(all(isnan(v) for v in message.position[1:]))
             self.assertEqual(stamp_ns(message), command_id)
         self.spin_until(controller, lambda: sum(
             record['state'] == 'accepted' for record in statuses) == 1)
+        accepted = next(record for record in statuses if record['state'] == 'accepted')
+        self.assertEqual(accepted['active_joint'], 'J1')
+        self.assertEqual(accepted['results']['J2']['state'], 'skipped')
+        self.assertEqual(accepted['results']['J3']['state'], 'queued')
+        self.assertEqual(accepted['results']['J4']['state'], 'queued')
 
         before = len(statuses)
         target_pub.publish(Float64MultiArray(data=[15., 1., float('nan'), 20.]))
@@ -502,7 +510,7 @@ class JointControllerTest(unittest.TestCase):
         self.assertEqual(controller.last_id, command_id)
         self.assertIsNotNone(controller.active)
 
-    def test_pose_completion_requires_matching_command_ids_and_finish_never_stops(self):
+    def test_pose_completion_requires_sequential_matching_command_ids_and_finish_never_stops(self):
         controller = PoseController([(-90., 90.), (-10., 30.), (0., 90.), (-90., 90.)])
         self.addCleanup(controller.destroy_node)
         sinks = self.setpoint_sinks()
@@ -533,22 +541,35 @@ class JointControllerTest(unittest.TestCase):
         self.spin_until(controller, lambda: all(sinks))
         command_id = controller.last_id
         self.assertEqual(stamp_ns(sinks[0][0]), command_id)
+        self.assertAlmostEqual(sinks[0][0].position[0], radians(10.))
+        self.assertTrue(all(isnan(v) for v in sinks[0][0].position[1:]))
 
+        # Wrong command_id and out-of-order downstream reached messages must be ignored.
         status_pubs[0].publish(String(data=json.dumps(
             {"joint": "J1", "state": "reached", "command_id": command_id - 1,
              "estimate_deg": 10.0})))
+        status_pubs[1].publish(String(data=json.dumps(
+            {"joint": "J2", "state": "reached", "command_id": command_id,
+             "estimate_deg": 0.0})))
         self.spin_for(controller)
         self.assertEqual(controller.results, {})
-        for index in range(3):
+        self.assertEqual(controller.active.active_index, 0)
+
+        # Advance strictly J1 -> J2 -> J3 -> J4, activating only one joint at a time.
+        goals = [10., 0., 20., -5.]
+        for index in range(4):
             status_pubs[index].publish(String(data=json.dumps(
                 {"joint": f"J{index + 1}", "state": "reached",
-                 "command_id": command_id, "estimate_deg": 0.0})))
-        self.spin_until(controller, lambda: len(controller.results) == 3)
-        self.assertIsNotNone(controller.active)
-        self.assertEqual(stop_requests, [])
-        status_pubs[3].publish(String(data=json.dumps(
-            {"joint": "J4", "state": "reached", "command_id": command_id,
-             "estimate_deg": -5.0})))
+                 "command_id": command_id, "estimate_deg": goals[index]})))
+            if index < 3:
+                next_idx = index + 1
+                self.spin_until(controller, lambda idx=next_idx: any(
+                    stamp_ns(msg) == command_id and isfinite(msg.position[idx])
+                    and all(isnan(msg.position[k]) for k in range(4) if k != idx)
+                    for msg in sinks[0]))
+                self.assertEqual(len(controller.results), index + 1)
+                self.assertIsNotNone(controller.active)
+                self.assertEqual(stop_requests, [])
         self.spin_until(controller, lambda: controller.active is None)
         self.spin_until(controller, lambda: any(r['state'] == 'reached' for r in statuses))
         self.assertEqual(stop_requests, [])
@@ -565,6 +586,137 @@ class JointControllerTest(unittest.TestCase):
         self.assertEqual(stop_requests, [])
         self.spin_until(controller, lambda: all(
             sink and all(isnan(v) for v in sink[-1].position) for sink in sinks))
+
+    def test_one_way_pass_releases_on_overshoot_without_reversing(self):
+        # FWD pass with sign=-1 -> motor < 0, overshoots past 15° to 21°
+        self.check_one_way_overshoot(7., 15., 21., -1.)
+
+    def test_one_way_rev_pass_releases_on_overshoot_without_reversing(self):
+        # REV pass with sign=-1 -> motor > 0, overshoots past 15° to 9°
+        self.check_one_way_overshoot(25., 15., 9., 1.)
+
+    def check_one_way_overshoot(self, start_deg, target_deg, overshoot_deg, expected_sign):
+        controller = self.controller(3, (0., radians(98)), sign=-1.)
+        motors, statuses = [], []
+        self.probe.create_subscription(
+            Float64, '/finger/motor/J3', lambda msg: motors.append(msg.data), 10)
+        self.probe.create_subscription(
+            String, '/finger/j3/target_status',
+            lambda msg: statuses.append(json.loads(msg.data)), 10)
+        target_pub = self.probe.create_publisher(Float64, '/finger/j3/target_deg', 10)
+        self.spin_until(controller, lambda: controller.motor.get_subscription_count() == 1
+                        and controller.result.get_subscription_count() == 1
+                        and target_pub.get_subscription_count() == 1)
+        self.set_motion(controller)
+        target_pub.publish(Float64(data=target_deg))
+        self.spin_until(controller, lambda: controller.target_rad is not None)
+
+        now = time.time_ns()
+        controller.state.append((now, now, (0., 0., 0., 0.)))
+        controller.feedback = (now - LAG, radians(start_deg), 0., "fused")
+        controller.ekf.last_vision = now - LAG
+        controller.raw_vision = (now - LAG, radians(start_deg), .04)
+        controller.control()
+        self.spin_until(controller, lambda: bool(motors))
+        self.assertGreater(motors[-1] * expected_sign, 0.)
+
+        # Loose shaft overshoots past target + tolerance: must release immediately, never reverse.
+        controller.feedback = (now - LAG, radians(overshoot_deg), 0., "fused")
+        controller.raw_vision = (now - LAG, radians(overshoot_deg), .04)
+        controller.ekf.last_vision = now - LAG
+        controller.control()
+        self.spin_until(controller, lambda: len(motors) >= 2 and isnan(motors[-1]))
+        self.assertIsNone(controller.target_rad)
+        self.assertIsNone(controller.travel_dir)
+        self.spin_until(controller, lambda: any(r['state'] == 'reached' for r in statuses))
+        finite_cmds = [v for v in motors if isfinite(v)]
+        self.assertTrue(all(v * expected_sign > 0. for v in finite_cmds))
+
+    def test_joint_activates_on_same_command_id_after_waiting_and_ignores_post_reach_renewal(self):
+        controller = self.controller(2, (-radians(10), radians(30)), sign=1.)
+        motors, statuses = [], []
+        self.probe.create_subscription(
+            Float64, '/finger/motor/J2', lambda msg: motors.append(msg.data), 10)
+        self.probe.create_subscription(
+            String, '/finger/j2/target_status',
+            lambda msg: statuses.append(json.loads(msg.data)), 10)
+        self.spin_until(controller, lambda: controller.motor.get_subscription_count() == 1
+                        and controller.result.get_subscription_count() == 1)
+        self.set_motion(controller)
+
+        command_id = time.time_ns()
+        # Step 1: J1 is active, J2 gets NaN under command_id.
+        step1 = JointState(name=['J1', 'J2', 'J3', 'J4'],
+                           position=[radians(10.), float('nan'), float('nan'), float('nan')])
+        step1.header.stamp.sec, step1.header.stamp.nanosec = divmod(command_id, 1_000_000_000)
+        controller.on_pose_target(step1)
+        self.assertIsNone(controller.target_rad)
+        self.assertEqual(controller.pose_id, command_id)
+
+        # Step 2: PoseController advances to J2 with the same command_id.
+        step2 = JointState(name=['J1', 'J2', 'J3', 'J4'],
+                           position=[float('nan'), radians(15.), float('nan'), float('nan')])
+        step2.header.stamp.sec, step2.header.stamp.nanosec = divmod(command_id, 1_000_000_000)
+        controller.on_pose_target(step2)
+        self.assertAlmostEqual(controller.target_rad, radians(15.))
+        self.assertIsNotNone(controller.pose_deadline)
+
+        # J2 reaches target on one-way pass.
+        now = time.time_ns()
+        controller.state.append((now, now, (0., 0., 0., 0.)))
+        controller.feedback = (now - LAG, radians(15.), 0., "fused")
+        controller.ekf.last_vision = now - LAG
+        controller.raw_vision = (now - LAG, radians(15.), .04)
+        controller.control()
+        self.assertIsNone(controller.target_rad)
+        self.spin_until(controller, lambda: any(
+            r['state'] == 'reached' and r.get('command_id') == command_id for r in statuses))
+        self.assertEqual(motors, [])  # already within tolerance -> no drive pulse
+
+        # A late in-flight renewal for J2 with the same command_id must not re-activate J2.
+        controller.on_pose_target(step2)
+        self.assertIsNone(controller.target_rad)
+
+    def test_sequential_timeout_stops_entire_pose_without_advancing(self):
+        controller = PoseController([(-90., 90.), (-10., 30.), (0., 90.), (-90., 90.)])
+        self.addCleanup(controller.destroy_node)
+        sinks = self.setpoint_sinks()
+        results = []
+        self.probe.create_subscription(
+            String, '/finger/pose/result',
+            lambda msg: results.append(json.loads(msg.data)),
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                       durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        target_pub = self.probe.create_publisher(Float64MultiArray, '/finger/pose/target', 10)
+        status_pubs = [self.probe.create_publisher(String, f'/finger/j{j}/target_status', 10)
+                       for j in range(1, 5)]
+        self.spin_until(controller, lambda: controller.setpoints.get_subscription_count() == len(sinks)
+                        and all(pub.get_subscription_count() == 1 for pub in status_pubs)
+                        and target_pub.get_subscription_count() == 1
+                        and all(pub.get_subscription_count() == 1 for pub in self.estimate_pubs))
+        self.set_motion(controller)
+        self.publish_estimates(controller, [0., 0., radians(10.), radians(-5.)])
+        target_pub.publish(Float64MultiArray(data=[10., 15., 20., 5.]))
+        self.spin_until(controller, lambda: controller.active is not None)
+        command_id = controller.last_id
+
+        # Finish J1, advance to J2, then force J2 deadline expiry.
+        status_pubs[0].publish(String(data=json.dumps(
+            {"joint": "J1", "state": "reached", "command_id": command_id, "estimate_deg": 10.0})))
+        self.spin_until(controller, lambda: controller.active.active_index == 1)
+        controller.active.deadline = time.monotonic() - .1
+        self.spin_until(controller, lambda: controller.active is None and results)
+        result = results[-1]
+        self.assertEqual(result['state'], 'incomplete')
+        self.assertIn('J2', result['message'])
+        self.assertEqual(result['results']['J1']['state'], 'reached')
+        self.assertEqual(result['results']['J2']['state'], 'not_reached')
+        self.assertEqual(result['results']['J3']['state'], 'not_dispatched')
+        self.assertEqual(result['results']['J4']['state'], 'not_dispatched')
+        # Neither J3 nor J4 was ever given a finite setpoint.
+        self.assertFalse(any(
+            isfinite(msg.position[2]) or isfinite(msg.position[3])
+            for sink in sinks for msg in sink))
 
     def test_manual_stop_requests_firmware_service_and_releases_all_axes(self):
         controller = PoseController([None] * 4)

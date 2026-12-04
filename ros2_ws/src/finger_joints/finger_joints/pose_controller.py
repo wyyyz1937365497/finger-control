@@ -1,4 +1,4 @@
-"""Dispatch one absolute joint pose and release it when all axes arrive."""
+"""Dispatch one absolute joint pose sequentially (J1..J4) and release at completion."""
 from __future__ import annotations
 
 import argparse
@@ -32,18 +32,26 @@ DISPATCHED_STATES = frozenset({"accepted", "tracking", "reached", "interrupted",
 
 @dataclass
 class Move:
-    setpoints: JointState
+    goal_rad: list[float]
     goal_deg: list[float]
     start_deg: list[float | None]
     delta_deg: list[float | None]
+    queue: list[int]
+    step: int
     deadline: float
+
+    @property
+    def active_index(self) -> int | None:
+        return self.queue[self.step] if self.step < len(self.queue) else None
 
 
 class PoseController(Node):
-    def __init__(self, travel, joint_names=NAMES):
+    def __init__(self, travel, joint_names=NAMES, motor_prefix="/finger", move_timeout=MOVE_TIMEOUT):
         super().__init__("pose_controller")
         self.travel = travel
         self.joint_names = list(joint_names)
+        self.motor_prefix = motor_prefix.rstrip("/")
+        self.move_timeout = float(move_timeout)
         self.active = None
         self.last_id = 0
         self.results = {}
@@ -55,7 +63,7 @@ class PoseController(Node):
         self.setpoints = self.create_publisher(JointState, "/finger/pose/setpoint", 1)
         self.state_pub = self.create_publisher(JointState, "/finger/pose/state", 5)
         self.arm_pub = self.create_publisher(
-            Bool, "/finger/arm",
+            Bool, f"{self.motor_prefix}/arm",
             QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                        durability=DurabilityPolicy.VOLATILE))
         self.status_pub = self.create_publisher(String, "/finger/pose/status", 10)
@@ -65,7 +73,7 @@ class PoseController(Node):
                        durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.release_pubs = [self.create_publisher(Float64, f"/finger/{name.lower()}/target_deg", 1)
                              for name in NAMES]
-        self.stop_client = self.create_client(Trigger, "/finger/stop")
+        self.stop_client = self.create_client(Trigger, f"{self.motor_prefix}/stop")
         for name in NAMES:
             topic = f"/finger/{name.lower()}"
             self.create_subscription(String, topic + "/target_status",
@@ -73,7 +81,7 @@ class PoseController(Node):
             self.create_subscription(JointState, topic + "/estimate",
                                      lambda msg, name=name: self.on_estimate(name, msg), 5)
         for key in ("armed", "fault"):
-            self.create_subscription(Bool, f"/finger/motors/{key}",
+            self.create_subscription(Bool, f"{self.motor_prefix}/motors/{key}",
                                      lambda msg, key=key: self.on_flag(key, msg), qos_profile_sensor_data)
         self.create_subscription(Float64MultiArray, "/finger/pose/target", self.on_target, 10)
         self.create_subscription(Bool, "/finger/pose/stop", self.on_stop, 10)
@@ -177,14 +185,22 @@ class PoseController(Node):
                 return f"{name} target {value:+.1f}° outside configured travel {limits}"
         return None
 
+    def active_setpoint(self, move):
+        active_idx = move.active_index
+        positions = [move.goal_rad[i] if i == active_idx else NAN for i in range(len(NAMES))]
+        msg = JointState(name=self.joint_names, position=positions)
+        msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(self.last_id, NS)
+        return msg
+
     def dispatch(self, values, plan):
         start, delta = plan
         self.last_id = max(time.time_ns(), self.last_id + 1)
-        targets = JointState(name=self.joint_names, position=[radians(v) for v in values])
-        targets.header.stamp.sec, targets.header.stamp.nanosec = divmod(self.last_id, NS)
-        self.active = Move(targets, values, start, delta, time.monotonic() + MOVE_TIMEOUT)
+        goal_rad = [radians(v) for v in values]
+        queue = [i for i, v in enumerate(values) if isfinite(v)]
+        self.active = Move(goal_rad, values, start, delta, queue, 0, time.monotonic() + self.move_timeout)
         self.results = {name: {"state": "skipped"} for name, v in zip(NAMES, values) if isnan(v)}
-        self.setpoints.publish(targets)
+        self.blocked = {}
+        self.setpoints.publish(self.active_setpoint(self.active))
         self.report("accepted")
 
     def poll_arm(self):
@@ -229,7 +245,7 @@ class PoseController(Node):
         if pending["sent"] is not None:
             return reason + "; the arm request was sent but no armed confirmation arrived"
         if self.arm_pub.get_subscription_count() < 1:
-            return reason + "; no /finger/arm subscriber, so no arm request was sent"
+            return reason + f"; no {self.motor_prefix}/arm subscriber, so no arm request was sent"
         if not self.flag_is("fault", False):
             row = self.flags.get("fault")
             state = "missing" if row is None else "stale"
@@ -256,13 +272,17 @@ class PoseController(Node):
         self.dispatch(pending["values"], plan)
 
     def on_joint_status(self, name, msg):
-        if self.active is None:
+        move = self.active
+        if move is None:
             return
         try:
             result = json.loads(msg.data)
         except ValueError:
             return
         if not isinstance(result, dict) or result.get("command_id") != self.last_id:
+            return
+        active_idx = move.active_index
+        if active_idx is None or name != self.joint_names[active_idx]:
             return
         state = result.get("state")
         if name in self.results:
@@ -284,8 +304,15 @@ class PoseController(Node):
             return
         self.blocked.pop(name, None)
         self.results[name] = {"state": "reached", "estimate_deg": result.get("estimate_deg")}
-        if len(self.results) == len(NAMES):
+        move.step += 1
+        if move.active_index is None:
             self.finish("reached", "all requested axes reached; motor output released")
+            return
+        move.deadline = time.monotonic() + self.move_timeout
+        next_name = self.joint_names[move.active_index]
+        self.get_logger().info(f"pose command {self.last_id}: {name} reached, advancing to {next_name}")
+        self.setpoints.publish(self.active_setpoint(move))
+        self.report("tracking")
 
     def tick(self):
         self.publish_state()
@@ -299,15 +326,13 @@ class PoseController(Node):
         if not self.motion_enabled():
             self.finish("interrupted", "arm or fault feedback unavailable")
         elif time.monotonic() >= move.deadline:
-            self.finish("incomplete", "timeout waiting for the remaining axes")
+            active_idx = move.active_index
+            active_name = self.joint_names[active_idx] if active_idx is not None else "remaining axes"
+            self.finish("incomplete", f"timeout waiting for {active_name}")
         else:
-            # Keep the goal ID but stop renewing axes that already finished, so
-            # a restarted joint cannot redrive a completed axis from old setpoints.
-            renew = JointState(name=self.joint_names,
-                               position=[NAN if name in self.results else value
-                                         for name, value in zip(self.joint_names, move.setpoints.position)])
-            renew.header.stamp.sec, renew.header.stamp.nanosec = divmod(self.last_id, NS)
-            self.setpoints.publish(renew)
+            # Renew only the currently active axis in J1..J4 order so finished
+            # and queued axes stay released.
+            self.setpoints.publish(self.active_setpoint(move))
 
     def finish(self, state, message, goal=None):
         self.report(state, message, goal=goal, dispatched=self.active is not None)
@@ -384,6 +409,14 @@ class PoseController(Node):
                 record["delta_deg"] = move.delta_deg
         if dispatched:
             record["command_id"] = self.last_id
+        active_idx = move.active_index if move is not None else None
+        active_name = self.joint_names[active_idx] if active_idx is not None else None
+        queued_names = (
+            {self.joint_names[i] for i in move.queue[move.step + 1:]}
+            if dispatched and move is not None and active_idx is not None else set()
+        )
+        if dispatched and active_name is not None and not terminal:
+            record["active_joint"] = active_name
         rows = self.measured_joints()
         for name, target, row in zip(self.joint_names, targets or [None] * len(NAMES), rows):
             angle = degrees(row[1]) if row is not None else None
@@ -401,6 +434,13 @@ class PoseController(Node):
                 entry = {"state": "blocked", "reason": str(blocked.get("reason") or "")}
             elif not dispatched:
                 entry = {"state": "not_dispatched"}
+                estimate = angle
+            elif name in queued_names:
+                if terminal:
+                    entry = {"state": "not_dispatched",
+                             "reason": f"earlier axis {active_name} did not finish"}
+                else:
+                    entry = {"state": "queued"}
                 estimate = angle
             elif terminal:
                 reason = ("no fresh estimate at the terminal state" if angle is None
@@ -437,7 +477,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--manifest", type=Path, help="simplified CAD model manifest")
     p.add_argument("--travel-deg", nargs=3, action="append", default=[], metavar=("JOINT", "LOW", "HIGH"))
+    p.add_argument("--sim", action="store_true",
+                   help="route arm/stop/status exclusively through /finger/sim/*")
+    p.add_argument("--move-timeout", type=float, default=MOVE_TIMEOUT,
+                   help="per-axis move timeout in seconds (default 20)")
     args = p.parse_args(remove_ros_args(args=sys.argv)[1:])
+    if not isfinite(args.move_timeout) or args.move_timeout <= 0.:
+        p.error("--move-timeout must be a positive finite number")
     travel = [None] * len(NAMES)
     for joint, low, high in args.travel_deg:
         try:
@@ -457,7 +503,12 @@ def main():
         if list(joint_names) != NAMES:
             p.error(f"joint manifest must list {', '.join(NAMES)} in order")
     rclpy.init()
-    node = PoseController(travel, joint_names=joint_names)
+    node = PoseController(
+        travel,
+        joint_names=joint_names,
+        motor_prefix="/finger/sim" if args.sim else "/finger",
+        move_timeout=args.move_timeout,
+    )
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):

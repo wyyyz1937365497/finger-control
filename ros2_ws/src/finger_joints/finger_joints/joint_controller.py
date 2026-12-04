@@ -5,7 +5,7 @@ import argparse
 from collections import deque
 import heapq
 import json
-from math import copysign, degrees, isfinite, isnan, radians
+from math import degrees, isfinite, isnan, radians
 import os
 from pathlib import Path
 import signal
@@ -25,7 +25,7 @@ from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import CameraInfo, Imu, JointState
 from std_msgs.msg import Bool, Float64, String
 
-from .single_joint_fusion import Calibration, HingeEKF, NS, wrap
+from .single_joint_fusion import CADCalibration, Calibration, HingeEKF, NS, wrap
 
 MOTORS = "/finger/motors"
 JOINTS = ["J1", "J2", "J3", "J4"]
@@ -61,21 +61,26 @@ def stamp_ns(msg):
 
 
 class JointController(Node):
-    def __init__(self, cal, travel, tolerance=TOLERANCE):
+    def __init__(self, cal, travel, tolerance=TOLERANCE, motor_prefix="/finger"):
         self.joint = cal.joint
         self.tolerance = tolerance
         self.name = f"J{self.joint}"
         super().__init__(f"j{self.joint}_controller")
         self.travel = travel
+        self.motor_prefix = motor_prefix.rstrip("/")
+        motors_prefix = f"{self.motor_prefix}/motors"
         self.target_rad = None
+        self.travel_dir = None  # locked +1/-1 direction for the active one-way pass
         self.pose_deadline = None
         self.pose_id = 0
+        self.completed_pose_id = 0
         self.direct_deadline = 0.
         self.driving = False
         self.blocked = None  # (command_id, gate) of the active goal's motion block
         self.next_clock_check = 0.
         self.cal = cal
-        self.ekf = HingeEKF(float(cal.axis @ cal.child_bias))
+        self.ekf_deadband = float(getattr(cal, "ekf_deadband", radians(5)))
+        self.ekf = HingeEKF(float(cal.axis @ cal.child_bias), deadband=self.ekf_deadband)
         self.offset = None
         self.sequence = 0
         self.events = []
@@ -94,7 +99,7 @@ class JointController(Node):
         self.out = self.create_publisher(JointState, topic + "/estimate", 5)
         self.diagnostics = self.create_publisher(DiagnosticArray, topic + "/diagnostics", 5)
         self.result = self.create_publisher(String, topic + "/target_status", 10)
-        self.motor = (self.create_publisher(Float64, f"/finger/motor/{self.name}", 1)
+        self.motor = (self.create_publisher(Float64, f"{self.motor_prefix}/motor/{self.name}", 1)
                       if self.travel is not None else None)
         self.create_subscription(Float64, topic + "/target_deg", self.on_target, 10)
         self.create_subscription(JointState, "/finger/pose/setpoint", self.on_pose_target, 1)
@@ -105,10 +110,10 @@ class JointController(Node):
                                  qos_profile_sensor_data)
         self.create_subscription(AprilTagDetectionArray, "/finger/tags", self.on_tags,
                                  qos_profile_sensor_data)
-        self.create_subscription(JointState, MOTORS + "/state", self.on_state, qos_profile_sensor_data)
+        self.create_subscription(JointState, motors_prefix + "/state", self.on_state, qos_profile_sensor_data)
         if self.motor is not None:
             for key in ("armed", "fault"):
-                self.create_subscription(Bool, MOTORS + "/" + key,
+                self.create_subscription(Bool, motors_prefix + "/" + key,
                                          lambda msg, key=key: self.on_flag(key, msg),
                                          qos_profile_sensor_data)
         steady = Clock(clock_type=ClockType.STEADY_TIME)
@@ -135,8 +140,18 @@ class JointController(Node):
             return
         target = msg.position[self.joint - 1]
         if command == self.pose_id:
+            if isnan(target):
+                if self.pose_deadline is not None:
+                    self.set_target(NAN, leased=True)
+                return
             if self.pose_deadline is not None:
                 self.pose_deadline = time.monotonic() + POSE_LEASE
+                return
+            if command == self.completed_pose_id:
+                return
+            if self.travel is not None and not self.motion_enabled():
+                return
+            self.set_target(degrees(target), leased=True)
             return
         # A newly armed controller can receive the pose before its arm status.
         if isfinite(target) and self.travel is not None and not self.motion_enabled():
@@ -149,6 +164,7 @@ class JointController(Node):
             was_active = self.target_rad is not None
             self.pose_deadline = None
             self.target_rad = None
+            self.travel_dir = None
             self.blocked = None
             self.release()
             if not leased or was_active:
@@ -164,9 +180,12 @@ class JointController(Node):
             self.pose_deadline = time.monotonic() + POSE_LEASE if leased else None
             self.direct_deadline = time.monotonic() + 20. if not leased else 0.
             self.target_rad = radians(target)
+            self.travel_dir = None
             self.blocked = None
             self.status("accepted", target)
             return
+        if leased:
+            self.completed_pose_id = self.pose_id
         self.status("rejected", target if isfinite(target) else None, reason)
 
     def status(self, state, target, message="", *, command_id=None, estimate=None):
@@ -338,7 +357,7 @@ class JointController(Node):
             self.last_diagnostic = target
 
     def reset_gyro(self):
-        self.ekf = HingeEKF(float(self.cal.axis @ self.cal.child_bias))
+        self.ekf = HingeEKF(float(self.cal.axis @ self.cal.child_bias), deadband=self.ekf_deadband)
         self.quiet_since = self.inclination = None
 
     def estimate(self, stamp):
@@ -412,8 +431,11 @@ class JointController(Node):
             self.clear_target()
 
     def clear_target(self, reason="motor disarmed, faulted or status timed out"):
+        if self.pose_deadline is not None:
+            self.completed_pose_id = self.pose_id
         self.pose_deadline = None
         self.blocked = None
+        self.travel_dir = None
         if self.target_rad is not None:
             self.target_rad = None
             self.release()
@@ -432,7 +454,7 @@ class JointController(Node):
             self.driving = False
 
     def control(self):
-        """Apply a bounded model step towards the measured error; release at arrival."""
+        """Apply a one-way bounded model step towards the target; release at arrival or pass-through."""
         if self.target_rad is None:
             return
         if self.pose_deadline is not None and time.monotonic() >= self.pose_deadline:
@@ -477,20 +499,52 @@ class JointController(Node):
         error = self.target_rad - angle
         lo, hi = self.travel
         tag_error = self.target_rad - vision[1]
-        if abs(error) <= self.tolerance:
+        if self.travel_dir is None:
+            if abs(error) <= self.tolerance:
+                self.release()
+                if abs(tag_error) <= radians(5):
+                    command_id = self.active_id()
+                    target = degrees(self.target_rad)
+                    if command_id is not None:
+                        self.completed_pose_id = command_id
+                    self.target_rad = self.pose_deadline = None
+                    self.blocked = None
+                    self.status("reached", target, command_id=command_id, estimate=angle)
+                else:
+                    self.note_gate("optical_offset",
+                                   f"AprilTag {degrees(abs(tag_error)):.1f} deg from target",
+                                   estimate=angle)
+                return
+            if error * tag_error < 0 and abs(tag_error) > self.tolerance:
+                self.release()
+                self.note_gate("direction",
+                               f"estimate {degrees(error):+.1f} deg, AprilTag "
+                               f"{degrees(tag_error):+.1f} deg from target",
+                               estimate=angle)
+                return
+            self.travel_dir = 1. if error > 0 else -1.
+        # Strict one-way pass: never reverse if a loose shaft coasts past target.
+        remaining = self.travel_dir * error
+        tag_remaining = self.travel_dir * tag_error
+        if remaining <= self.tolerance:
             self.release()
-            if abs(tag_error) <= radians(5):
+            if tag_remaining <= radians(5):
                 command_id = self.active_id()
                 target = degrees(self.target_rad)
+                message = (f"passed target by {degrees(-remaining):.1f} deg; released without reversing"
+                           if remaining < -self.tolerance else "")
+                if command_id is not None:
+                    self.completed_pose_id = command_id
                 self.target_rad = self.pose_deadline = None
+                self.travel_dir = None
                 self.blocked = None
-                self.status("reached", target, command_id=command_id, estimate=angle)
+                self.status("reached", target, message, command_id=command_id, estimate=angle)
             else:
                 self.note_gate("optical_offset",
-                               f"AprilTag {degrees(abs(tag_error)):.1f} deg from target",
+                               f"AprilTag {degrees(tag_remaining):.1f} deg short of target",
                                estimate=angle)
             return
-        if error * tag_error < 0 and abs(tag_error) > self.tolerance:
+        if tag_remaining < -self.tolerance:
             self.release()
             self.note_gate("direction",
                            f"estimate {degrees(error):+.1f} deg, AprilTag "
@@ -499,7 +553,7 @@ class JointController(Node):
             return
         # Use both angles for the outward limit. No check depends on the old
         # starting pose: a released axis may drift, and can always move inward.
-        margin = min(hi - angle, hi - vision[1]) if error > 0 else min(angle - lo, vision[1] - lo)
+        margin = min(hi - angle, hi - vision[1]) if self.travel_dir > 0 else min(angle - lo, vision[1] - lo)
         step = MODEL_STEP * max(0., min(1., margin / radians(6)))
         if step <= 0:
             self.release()
@@ -508,7 +562,7 @@ class JointController(Node):
                            estimate=angle)
             return
         model = self.state[-1][2][self.joint - 1]
-        lead = self.cal.forward_motor_sign * copysign(MODEL_DEADBAND + step, error)
+        lead = self.cal.forward_motor_sign * self.travel_dir * (MODEL_DEADBAND + step)
         target = max(-MODEL_LIMIT, min(MODEL_LIMIT, model + lead))
         if (target - model) * lead <= 0:
             self.release()
@@ -529,33 +583,60 @@ class JointController(Node):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--zero", type=Path, required=True, help="archived zero-reference.json")
+    p.add_argument("--zero", type=Path, help="archived zero-reference.json (real hardware mode)")
     p.add_argument("--joint", type=int, choices=(1, 2, 3, 4), default=4)
-    p.add_argument("--trial", type=Path, action="append", required=True, help="signed pulse record; repeat")
+    p.add_argument("--trial", type=Path, action="append", default=[],
+                   help="signed pulse record; repeat (real hardware mode)")
+    p.add_argument("--sim-manifest", type=Path,
+                   help="MuJoCo CAD manifest.json (sim mode; restricts motors to /finger/sim/*)")
+    p.add_argument("--imu-mount", type=Path,
+                   help="CAD IMU mount JSON paired with --sim-manifest")
     p.add_argument("--verified-travel-deg", type=float, nargs=2, metavar=("LOW", "HIGH"),
                    help="independently checked free travel; omitted means read-only")
     p.add_argument("--tolerance-deg", type=float, default=degrees(TOLERANCE),
                    help="settled target tolerance (default 2.5)")
     args = p.parse_args(remove_ros_args(args=sys.argv)[1:])
+    sim_mode = args.sim_manifest is not None
+    if sim_mode:
+        if args.zero is not None or args.trial:
+            p.error("--sim-manifest cannot be combined with --zero/--trial")
+        if args.imu_mount is None:
+            p.error("--sim-manifest requires --imu-mount")
+    else:
+        if args.imu_mount is not None:
+            p.error("--imu-mount requires --sim-manifest")
+        if args.zero is None or not args.trial:
+            p.error("real hardware mode requires --zero and at least one --trial")
     travel = args.verified_travel_deg
     tolerance = radians(args.tolerance_deg)
     if not 1. <= args.tolerance_deg <= 15. or not isfinite(tolerance):
         p.error("tolerance-deg must be between 1 and 15")
     if travel is not None:
-        if os.getenv("RMW_IMPLEMENTATION") != "rmw_fastrtps_cpp":
+        if not sim_mode and os.getenv("RMW_IMPLEMENTATION") != "rmw_fastrtps_cpp":
             p.error("motor control needs Fast DDS for the firmware's STOP service")
         if not (-170 < travel[0] <= 0 <= travel[1] < 170 and travel[0] < travel[1]):
             p.error("verified travel must be a finite increasing interval containing mechanical zero")
     load = lambda path: json.loads(path.read_text())
-    cal = Calibration(load(args.zero), [load(path) for path in args.trial], args.joint)
+    if sim_mode:
+        cal = CADCalibration(load(args.sim_manifest), load(args.imu_mount), args.joint)
+        motor_prefix = "/finger/sim"
+    else:
+        cal = Calibration(load(args.zero), [load(path) for path in args.trial], args.joint)
+        motor_prefix = "/finger"
 
     def interrupt(signum, frame):
         raise KeyboardInterrupt
 
+    signal.signal(signal.SIGINT, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGHUP, interrupt)
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
-    node = JointController(cal, tuple(map(radians, travel)) if travel is not None else None, tolerance)
+    node = JointController(
+        cal,
+        tuple(map(radians, travel)) if travel is not None else None,
+        tolerance,
+        motor_prefix=motor_prefix,
+    )
     try:
         node.run()
     except KeyboardInterrupt:

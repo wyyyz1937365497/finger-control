@@ -53,7 +53,7 @@ and not a motor command.
 
 | package | contents |
 |---|---|
-| `finger_bringup` | `sim.launch.py`, `real.launch.py`, `control.launch.py`, AprilTag config |
+| `finger_bringup` | `sim.launch.py`, `sim_control.launch.py`, `real.launch.py`, `control.launch.py`, AprilTag config |
 | `finger_vision` | rectified camera sources (`camera_node`) |
 | `finger_joints` | CAD estimator, per-axis controller, pose controller |
 | `finger_sim` | MuJoCo bench, tag renderer, trajectory, display, accuracy |
@@ -87,6 +87,27 @@ deterministic sim motion driver, `joint_accuracy` and `joint_view`. The motion
 driver uses only the sim command namespace, so no manual `ros2 topic pub` is
 needed. `render3d:=false` keeps the flat background with projected tags when
 offscreen rendering is CPU-bound.
+
+Simulated closed-loop sequential pose control (`J1 → J2 → J3 → J4`, one-way, no hardware):
+
+```bash
+# Terminal 1: MuJoCo plant + AprilTag + 4 CAD-calibrated joint_controllers + pose_controller
+docker exec -it finger-ros bash -lc \
+  'source /ws/ros2_ws/install/setup.bash && \
+   ros2 launch finger_bringup sim_control.launch.py view_mode:=headless render3d:=false'
+
+# Terminal 2: send one target pose in degrees (.nan skips an axis)
+docker exec -it finger-ros bash -lc \
+  'source /ws/ros2_ws/install/setup.bash && \
+   ros2 topic pub --once /finger/pose/target \
+     std_msgs/msg/Float64MultiArray "{data: [20.0, 10.0, 30.0, 15.0]}"'
+```
+
+`sim_control.launch.py` restricts all motor, arm, stop and motor-state endpoints
+exclusively to `/finger/sim/*` (never touching real `/finger/motor/J1..J4`,
+`/finger/arm` or `/finger/stop`), and accepts `view_mode:=headless|image|window`,
+`render3d`, `tolerance_deg`, `move_timeout_s`, `motor_torque_limit`,
+`loose_shaft_coast_s` and `stall_joint`.
 
 Real camera + optional CAD display (no motor commands):
 
@@ -146,6 +167,18 @@ does not record a bag. It checks:
 Set `FINGER_WS_SETUP=/tmp/finger-install/setup.bash` to test an isolated build
 without touching the installed tree. Set `FINGER_TEST_RENDER3D=false` if the
 offscreen renderer is too slow.
+
+End-to-end MuJoCo sequential one-way pose-control test:
+
+```bash
+docker exec -it finger-ros bash -lc 'FINGER_TEST_RENDER3D=false /ws/ros2_ws/test_sim_pose.sh'
+```
+
+`test_sim_pose.sh` starts `sim_control.launch.py` headless and runs
+`test_sim_pose_control.py` to verify `/finger/sim/*` namespace isolation,
+strict `J1 → J2 → J3 → J4` sequential execution, NaN-skipped axes, strict
+one-way non-reversal (including a loose-shaft overshoot coast scenario), manual
+`/finger/pose/stop` disarm/release, and per-axis timeout `incomplete` abort.
 
 Record and analyse a run:
 

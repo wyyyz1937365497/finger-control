@@ -207,6 +207,7 @@ class Calibration:
         # J2's nearly coplanar tags leave two twist branches about 10 degrees
         # apart at some poses; this is the resolution the rig already accepts.
         self.spread_limit = radians(14) if joint == 2 else radians(10)
+        self.ekf_deadband = radians(5)
         quad = np.array([[-1., 1., 0.], [1., 1., 0.], [1., -1., 0.], [-1., -1., 0.]])
         self.objects = [quad * sizes[i] / 2 for i in self.ids]
 
@@ -267,3 +268,80 @@ class Calibration:
             return None
         size = min(sqrt(abs(cv2.contourArea(np.asarray(corners[i], dtype=np.float32)))) for i in self.ids)
         return angle, radians(1.5) + (1 + reprojection) / size + spread / 2 + tilt / 6
+
+
+class CADCalibration(Calibration):
+    """CAD/MuJoCo hinge calibration derived from the model manifest and IMU mounts."""
+
+    def __init__(self, manifest, imu_mount, joint=4, forward_motor_sign=1):
+        if joint not in (1, 2, 3, 4):
+            raise ValueError("joint must be J1, J2, J3 or J4")
+        if forward_motor_sign not in (-1, 1):
+            raise ValueError("forward_motor_sign must be -1 or 1")
+        joints = {j["name"]: j for j in manifest["joints"]}
+        joint_info = joints.get(f"J{joint}")
+        if joint_info is None:
+            raise ValueError(f"manifest missing joint J{joint}")
+        markers = {int(m["id"]): m for m in manifest["markers"]}
+        self.joint = joint
+        self.ids = (joint - 1, joint)
+        if not all(i in markers for i in self.ids):
+            raise ValueError(f"manifest missing markers {self.ids} for J{joint}")
+        self.imu_links = (joint,) if joint == 1 else self.ids
+        self.forward_motor_sign = int(forward_motor_sign)
+
+        cam = manifest["camera"]
+        k = np.asarray(cam["K"], dtype=float)
+        if k.shape != (3, 3) or not np.all(np.isfinite(k)):
+            raise ValueError("manifest camera K must be a finite 3x3 matrix")
+        self.k = k.copy()
+        self.camera = {
+            "frame_id": "camera_optical_frame",
+            "width": int(cam["width"]),
+            "height": int(cam["height"]),
+            "p": [
+                float(k[0, 0]), 0.0, float(k[0, 2]), 0.0,
+                0.0, float(k[1, 1]), float(k[1, 2]), 0.0,
+                0.0, 0.0, 1.0, 0.0,
+            ],
+        }
+
+        mounts = {
+            int(str(ch["joint"])[1:]): np.asarray(ch["R_body_sensor"], dtype=float)
+            for ch in imu_mount["channels"]
+        }
+        if not all(i in mounts for i in self.imu_links):
+            raise ValueError(f"imu_mount missing links {self.imu_links} for J{joint}")
+
+        axis_body = unit(vector(joint_info["axis_direction_cad"]))
+        world_from_cad = np.asarray(manifest["world_from_cad"], dtype=float)[:3, :3]
+        # Stationary proper acceleration points along world +Z.
+        g_body = unit(world_from_cad.T @ np.array([0.0, 0.0, 1.0]))
+
+        r_child = mounts[joint]
+        self.axis = unit(r_child.T @ axis_body)
+        self.child_bias = np.zeros(3)
+        self.gravity_norm = 9.81
+        if joint != 1:
+            r_parent = mounts[joint - 1]
+            self.parent_bias = np.zeros(3)
+            self.parent_gravity = unit(r_parent.T @ g_body)
+        transverse = self.project(unit(r_child.T @ g_body))
+        if np.linalg.norm(transverse) < 0.5:
+            raise ValueError(f"J{joint} gravity cross-check is unobservable")
+        self.gravity_plane = unit(transverse)
+
+        mp, mc = markers[self.ids[0]], markers[self.ids[1]]
+        rp = np.asarray(mp["T_body_marker"], dtype=float)[:3, :3]
+        rc = np.asarray(mc["T_body_marker"], dtype=float)[:3, :3]
+        self.relative_zero = rp.T @ rc
+        self.optical_axis = unit(rp.T @ axis_body)
+        self.tilt_limit = radians(26)
+        self.spread_limit = radians(14) if joint == 2 else radians(10)
+        # CAD simulation markers have exact geometry, so let EKF learn gyro bias immediately.
+        self.ekf_deadband = 0.0
+        quad = np.array([[-1., 1., 0.], [1., 1., 0.], [1., -1., 0.], [-1., -1., 0.]])
+        self.objects = [
+            quad * float(mp["marker_size_m"]) / 2.0,
+            quad * float(mc["marker_size_m"]) / 2.0,
+        ]

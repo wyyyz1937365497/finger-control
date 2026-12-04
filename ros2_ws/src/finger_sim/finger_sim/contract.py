@@ -16,6 +16,8 @@ SIM_MOTOR_TOPIC = "/finger/sim/motor/J{}"
 SIM_STATE_TOPIC = "/finger/sim/motors/state"
 SIM_ARMED_TOPIC = "/finger/sim/motors/armed"
 SIM_FAULT_TOPIC = "/finger/sim/motors/fault"
+SIM_COAST_TOPIC = "/finger/sim/coast_s"
+SIM_STALL_TOPIC = "/finger/sim/stall_joint"
 
 
 def command_qos() -> QoSProfile:

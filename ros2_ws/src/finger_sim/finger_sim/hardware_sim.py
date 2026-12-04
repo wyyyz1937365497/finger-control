@@ -31,12 +31,12 @@ from rclpy.node import Node
 from rclpy.qos import (QoSProfile, ReliabilityPolicy,
                        qos_profile_sensor_data)
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
-from std_msgs.msg import Bool, Float64
+from std_msgs.msg import Bool, Float64, Int32
 from std_srvs.srv import Trigger
 
 from .contract import (JOINT_NAMES, SIM_ARM_TOPIC, SIM_ARMED_TOPIC,
-                       SIM_COMMAND_TOPIC, SIM_FAULT_TOPIC, SIM_MOTOR_TOPIC,
-                       SIM_STATE_TOPIC,
+                       SIM_COAST_TOPIC, SIM_COMMAND_TOPIC, SIM_FAULT_TOPIC,
+                       SIM_MOTOR_TOPIC, SIM_STALL_TOPIC, SIM_STATE_TOPIC,
                        SIM_STOP_SERVICE, command_qos, validate_command)
 from .tags import draw_quad, marker_bitmap
 
@@ -77,6 +77,14 @@ class HardwareSim(Node):
         self.declare_parameter("seed", 7)
         self.declare_parameter("mount_error_deg", 2.0)
         self.declare_parameter("gyro_bias_rad_s", 0.01)
+        self.declare_parameter("per_joint_mode", False)
+        self.declare_parameter("motor_watchdog_s", 0.25)
+        self.declare_parameter("motor_kp", 1.2)
+        self.declare_parameter("motor_kd", 0.05)
+        self.declare_parameter("motor_torque_limit", 0.03)
+        self.declare_parameter("joint_frictionloss", 0.0)
+        self.declare_parameter("loose_shaft_coast_s", 0.0)
+        self.declare_parameter("stall_joint", 0)
         p = lambda name: self.get_parameter(name).value
         self.manifest = json.loads(Path(p("manifest")).read_text())
         self.mount = json.loads(Path(p("imu_mount")).read_text())
@@ -145,12 +153,29 @@ class HardwareSim(Node):
                        for joint in self.manifest["joints"]]
         self.armed = False
         self.last_cmd = -1e9
+        self.per_joint_mode = bool(p("per_joint_mode"))
+        self.motor_watchdog_s = max(0.05, float(p("motor_watchdog_s")))
+        self.motor_kp = float(p("motor_kp"))
+        self.motor_kd = float(p("motor_kd"))
+        self.motor_torque_limit = max(0.0, float(p("motor_torque_limit")))
+        self.loose_shaft_coast_s = max(0.0, float(p("loose_shaft_coast_s")))
+        stall = int(p("stall_joint"))
+        self.stall_joint = stall if 0 <= stall <= 4 else 0
+        self.axis_active = [False] * 4
+        self.axis_last_cmd = [-1e9] * 4
+        self.axis_last_torque = [0.0] * 4
+        self.axis_coast_until = [-1e9] * 4
+        self.axis_coast_torque = [0.0] * 4
         self.qpos_index = [self.model.joint(f"J{j}").qposadr[0] for j in range(1, 5)]
         self.dof_index = [self.model.joint(f"J{j}").dofadr[0] for j in range(1, 5)]
+        self.release_frictionloss = max(0.0, float(p("joint_frictionloss")))
+        self.base_frictionloss = [float(self.model.dof_frictionloss[d]) for d in self.dof_index]
 
         self.create_subscription(JointState, SIM_COMMAND_TOPIC, self.on_command,
                                  command_qos())
         self.create_subscription(Bool, SIM_ARM_TOPIC, self.on_arm, 1)
+        self.create_subscription(Float64, SIM_COAST_TOPIC, self.on_coast, 1)
+        self.create_subscription(Int32, SIM_STALL_TOPIC, self.on_stall, 1)
         # Per-joint targets, same hold semantics as the firmware: each joint
         # keeps its last target until STOP. The first one auto-arms.
         for j in range(1, 5):
@@ -252,19 +277,49 @@ class HardwareSim(Node):
         return k, dist, world_from_camera
 
     # ------------------------------------------------------------------ input
+    def _release_all_axes(self):
+        self.axis_active = [False] * 4
+        self.axis_last_torque = [0.0] * 4
+        self.axis_coast_until = [-1e9] * 4
+        self.axis_coast_torque = [0.0] * 4
+
+    def _release_axis(self, idx: int, now: float):
+        if (self.axis_active[idx] and self.loose_shaft_coast_s > 0.0
+                and abs(self.axis_last_torque[idx]) > 1e-6):
+            self.axis_coast_until[idx] = now + self.loose_shaft_coast_s
+            self.axis_coast_torque[idx] = self.axis_last_torque[idx]
+        self.axis_active[idx] = False
+
+    def on_coast(self, msg: Float64):
+        if np.isfinite(msg.data) and msg.data >= 0.0:
+            self.loose_shaft_coast_s = float(msg.data)
+            self.get_logger().info(f"sim loose_shaft_coast_s={self.loose_shaft_coast_s:.3f}")
+
+    def on_stall(self, msg: Int32):
+        joint = int(msg.data)
+        if 0 <= joint <= 4:
+            self.stall_joint = joint
+            self.get_logger().info(f"sim stall_joint={self.stall_joint}")
+
     def on_arm(self, msg: Bool):
         armed = bool(msg.data)
         if armed == self.armed:
             return
         self.armed = armed
-        if not self.armed:
+        if self.per_joint_mode:
+            self._release_all_axes()
+            if not self.armed:
+                self.last_cmd = -1e9
+        elif not self.armed:
             self.target = np.zeros(4)
             self.last_cmd = -1e9
         self.get_logger().info("armed" if self.armed else "disarmed")
 
     def on_stop(self, request, response):
         self.armed = False
-        self.target = np.zeros(4)
+        self._release_all_axes()
+        if not self.per_joint_mode:
+            self.target = np.zeros(4)
         self.last_cmd = -1e9
         response.success = True
         response.message = "stopped"
@@ -272,15 +327,32 @@ class HardwareSim(Node):
         return response
 
     def on_motor_target(self, j, msg: Float64):
+        idx = j - 1
+        now = self._now()
+        if self.per_joint_mode:
+            if not self.armed:
+                return
+            if np.isnan(msg.data):
+                self._release_axis(idx, now)
+                return
+            if not np.isfinite(msg.data):
+                return
+            low, high = self.limits[idx]
+            self.target[idx] = float(np.clip(msg.data, low, high))
+            self.axis_active[idx] = True
+            self.axis_coast_until[idx] = -1e9
+            self.axis_last_cmd[idx] = now
+            self.last_cmd = now
+            return
         if not self.auto_armed:
             self.auto_armed = True
             self.armed = True
             self.get_logger().info("auto-arm: first per-joint target")
         if not self.armed or not np.isfinite(msg.data):
             return
-        low, high = self.limits[j - 1]
-        self.target[j - 1] = float(np.clip(msg.data, low, high))
-        self.last_cmd = self._now()
+        low, high = self.limits[idx]
+        self.target[idx] = float(np.clip(msg.data, low, high))
+        self.last_cmd = now
 
     def motor_state_tick(self):
         stamp = self._stamp()
@@ -313,13 +385,43 @@ class HardwareSim(Node):
         now = self._now()
         active = self.armed
         with self.state_lock:
-            self._step_locked(steps, active)
+            self._step_locked(steps, active, now)
             # mj_step leaves sensors at the pre-integration state; refresh the
             # final state so the published IMU snapshot matches the stamp.
             mujoco.mj_forward(self.model, self.data)
         return active
 
-    def _step_locked(self, steps, active):
+    def _step_locked(self, steps, active, now):
+        if self.per_joint_mode:
+            for index in range(4):
+                if (self.axis_active[index]
+                        and now - self.axis_last_cmd[index] > self.motor_watchdog_s):
+                    self._release_axis(index, now)
+                dof = self.dof_index[index]
+                coasting = now < self.axis_coast_until[index]
+                driving = active and self.axis_active[index] and self.stall_joint != index + 1
+                self.model.dof_frictionloss[dof] = (
+                    self.base_frictionloss[index] if (driving or coasting)
+                    else self.release_frictionloss)
+            for _ in range(steps):
+                for index in range(4):
+                    if not active or self.stall_joint == index + 1:
+                        torque = 0.0
+                    elif self.axis_active[index]:
+                        address = self.qpos_index[index]
+                        velocity = self.data.qvel[self.dof_index[index]]
+                        torque = float(np.clip(
+                            self.motor_kp * (self.target[index] - self.data.qpos[address])
+                            - self.motor_kd * velocity,
+                            -self.motor_torque_limit, self.motor_torque_limit))
+                        self.axis_last_torque[index] = torque
+                    elif now < self.axis_coast_until[index]:
+                        torque = self.axis_coast_torque[index]
+                    else:
+                        torque = 0.0
+                    self.data.ctrl[index] = torque
+                mujoco.mj_step(self.model, self.data)
+            return
         for _ in range(steps):
             if active:
                 for index in range(4):

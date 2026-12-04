@@ -1,6 +1,6 @@
 # finger-control
 
-单指四轴控制：ESP32-S3 + micro-ROS 采集四路 IMU、驱动四个电机；ROS 2 Jazzy 用相邻 AprilTag 和 IMU 估计关节角。总姿态节点接收一组绝对角度，各轴按最新反馈逐步运动，到位释放，不做 PID 保持。
+单指四轴控制：ESP32-S3 + micro-ROS 采集四路 IMU、驱动四个电机；ROS 2 Jazzy 用相邻 AprilTag 和 IMU 估计关节角。总姿态节点接收一组绝对角度后，按 `J1 → J2 → J3 → J4` 逐关节自动执行单程反馈控制：每轴锁定初始方向单向步进，到达容差内或越过目标即刻释放，绝不反转回拉，也不做 PD/PID 保持。
 
 ## 无硬件验证
 
@@ -12,6 +12,20 @@ docker compose up -d ros
 ssh finger-ros '/ws/ros2_ws/build.sh'
 ssh finger-ros 'source /ws/ros2_ws/install/setup.bash && cd /ws && python3 -m pytest -q ros2_ws/src/finger_joints/test'
 ssh finger-ros 'FINGER_TEST_RENDER3D=false /ws/ros2_ws/test_sim.sh'
+ssh finger-ros 'FINGER_TEST_RENDER3D=false /ws/ros2_ws/test_sim_pose.sh'
+```
+
+手动运行 MuJoCo 顺序单程姿态控制实验（无需连接实物，支持 `view_mode:=headless|image|window` 与 `render3d:=false`）：
+
+```bash
+# 终端 1（容器内）
+source /ws/ros2_ws/install/setup.bash
+ros2 launch finger_bringup sim_control.launch.py view_mode:=image
+
+# 终端 2（容器内）：发送绝对姿态目标，自动按 J1→J2→J3→J4 单向闭环到位并释放
+source /ws/ros2_ws/install/setup.bash
+ros2 topic pub --once /finger/pose/target std_msgs/msg/Float64MultiArray '{data: [20.0, 10.0, 30.0, 15.0]}'
+ros2 topic echo /finger/pose/result std_msgs/msg/String --qos-durability transient_local
 ```
 
 `finger-ros` 是容器的 SSH 别名（宿主机 `root@127.0.0.1:2222`，需公钥）。没有配置 SSH 时，在 `ros2_ws/` 使用 `docker compose exec ros bash`，在容器里执行引号中的命令。仿真通过独立的 `/finger/sim/*` 命令话题，不控制实物。

@@ -318,12 +318,19 @@ offsets. A `publishing #1` line confirms DDS delivery, not acceptance.
 completed move is reported only after each requested axis returns `reached`
 with the matching command ID. NaN skips and releases that axis; a finite entry
 is rejected unless that axis has checked travel and the value is inside it.
-The pose node accepts the group once, routes one stamped
-`sensor_msgs/JointState` setpoint on `/finger/pose/setpoint`, and renews it at
-20 Hz while the group is active. Each joint controller takes bounded steps
-from fresh feedback and releases the motor at arrival; it does not hold the
-pose. A later command, including the same angles after drift or a re-arm, is
-evaluated from the newest measured angles.
+The pose node accepts the group once and executes the requested axes
+sequentially in `J1 → J2 → J3 → J4` order: at any moment `/finger/pose/setpoint`
+carries a finite target for only the currently active axis (and `NaN` for
+skipped, completed, and queued axes), renewed at 20 Hz under one command ID.
+Each joint controller runs a strict one-way feedback pass—locking its initial
+direction of travel, stepping only in that direction from fresh feedback, and
+immediately releasing the motor upon entering tolerance or crossing past the
+target without ever reversing or holding. When the active axis reports `reached`
+with the matching command ID, the pose node advances to the next requested axis
+and resets the per-axis timeout; if an axis times out or is interrupted, the
+whole pose finishes as `incomplete` or `interrupted` and releases without
+advancing to later axes. A later command, including the same angles after drift
+or a re-arm, is evaluated from the newest measured angles.
 
 Monitor `/finger/pose/status` and `/finger/jN/target_status` JSON to inspect
 `arming`, `accepted`, `released`, `tracking`, `reached`, `interrupted` or
